@@ -13,6 +13,7 @@ def main() -> None:
     score_batch.main()
     stream_portscan.main()
 
-
-if __name__ == "__main__":
-    main()
+for mod, args in [(ingest, []), (train_kmeans, ["--k", "8"]), (score_batch, []),
+                  (stream_portscan, ["--duration", "30", "--checkpoint", f"{V}/work/ckpt"])]:
+    sys.argv = [mod.__name__ + ".py", *args]
+    mod.main()
