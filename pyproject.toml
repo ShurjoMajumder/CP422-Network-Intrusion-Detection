@@ -26,6 +26,7 @@ dependencies = [
 [dependency-groups]
 local = [
     "databricks-connect>=19.1,<20",
+    "pyspark-stubs"
 ]
 
 [tool.uv]
