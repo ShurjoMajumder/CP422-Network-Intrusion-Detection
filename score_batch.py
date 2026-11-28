@@ -17,29 +17,31 @@ OUT_COLS = ["srcip", "sport", "dstip", "dsport", "proto", "state", "service", "d
             "spkts", "dpkts", "stime", "cluster", "anomaly_score", "attack_cat", "label"]
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--flows", default=config.FLOWS_PARQUET)
-    ap.add_argument("--model-dir", default=config.MODEL_DIR)
-    ap.add_argument("--db", default=config.DB_URL)
-    a = ap.parse_args()
-
+def main(flows: str = config.FLOWS_PARQUET, model_dir: str = config.MODEL_DIR, db_url: str = config.DB_URL) -> None:
     spark = config.get_spark("ids-score-batch")
-    thr = load_json(spark, f"{a.model_dir}/metrics_json")["threshold"]
-    pipe = PipelineModel.load(f"{a.model_dir}/pipeline")
-    km = KMeansModel.load(f"{a.model_dir}/kmeans")
+    thr = load_json(spark, f"{model_dir}/metrics_json")["threshold"]
+    pipe = PipelineModel.load(f"{model_dir}/pipeline")
+    km = KMeansModel.load(f"{model_dir}/kmeans")
 
-    raw = spark.read.parquet(a.flows)
+    raw = spark.read.parquet(flows)
     disp = ["sbytes", "dbytes", "spkts", "dpkts", "dur"]  # add_features() log-transforms these in place
     raw = raw.withColumns({f"raw_{c}": F.col(c) for c in disp})  # keep original values for triage display
     scored = add_scores(pipe.transform(add_features(raw)), km, thr).where("is_anomaly")
     out = (scored.withColumn("stime", F.date_format("stime", "yyyy-MM-dd HH:mm:ss"))
            .select(*[F.col(f"raw_{c}").alias(c) if c in disp else F.col(c) for c in OUT_COLS]))
 
-    db.write_df(out, "anomalies", a.db, mode="overwrite")
-    print(f"anomalies persisted to {a.db}")
+    db.write_df(out, "anomalies", db_url, mode="overwrite")
+    print(f"anomalies persisted to {db_url}")
     spark.stop()
 
 
+def _parse_args() -> argparse.Namespace:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--flows", default=config.FLOWS_PARQUET)
+    ap.add_argument("--model-dir", default=config.MODEL_DIR)
+    ap.add_argument("--db", dest="db_url", default=config.DB_URL)
+    return ap.parse_args()
+
+
 if __name__ == "__main__":
-    main()
+    main(**vars(_parse_args()))

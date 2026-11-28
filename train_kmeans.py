@@ -6,6 +6,7 @@ distances observed on the training set. Default trains on Label==0 only (normal-
 Usage: spark-submit train_kmeans.py [--k 8] [--train-on normal|all] [--quantile 0.99] [--select-k 4,8,12]
 """
 import argparse
+from collections.abc import Iterable
 
 from pyspark.ml.clustering import KMeans
 from pyspark.ml.evaluation import ClusteringEvaluator
@@ -16,41 +17,43 @@ from features import add_features, build_pipeline
 from scoring import add_scores, save_json
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--flows", default=config.FLOWS_PARQUET)
-    ap.add_argument("--model-dir", default=config.MODEL_DIR)
-    ap.add_argument("--k", type=int, default=8)
-    ap.add_argument("--select-k", default="", help="comma list; picks k with max silhouette on a 10%% sample")
-    ap.add_argument("--train-on", choices=["normal", "all"], default="normal")
-    ap.add_argument("--quantile", type=float, default=0.99)
-    ap.add_argument("--max-iter", type=int, default=50)
-    a = ap.parse_args()
+def main(
+    flows: str = config.FLOWS_PARQUET,
+    model_dir: str = config.MODEL_DIR,
+    k: int = 8,
+    select_k: str | Iterable[int] = "",
+    train_on: str = "normal",
+    quantile: float = 0.99,
+    max_iter: int = 50,
+) -> None:
+    """select_k: comma string ("4,8,12") or iterable of ints; if non-empty, picks k by max silhouette."""
+    if train_on not in ("normal", "all"):
+        raise ValueError(f"train_on must be 'normal' or 'all', got {train_on!r}")
+    candidate_ks = [int(x) for x in select_k.split(",") if x.strip()] if isinstance(select_k, str) else list(select_k)
 
     spark = config.get_spark("ids-train-kmeans")
-    df = add_features(spark.read.parquet(a.flows))
-    train = df.where(F.col("label") == 0) if a.train_on == "normal" else df
+    df = add_features(spark.read.parquet(flows))
+    train = df.where(F.col("label") == 0) if train_on == "normal" else df
 
     pipe = build_pipeline().fit(train)
     train_f = pipe.transform(train).select("features").cache()
 
-    k = a.k
-    if a.select_k:
+    if candidate_ks:
         ev = ClusteringEvaluator(featuresCol="features", predictionCol="prediction", metricName="silhouette")
         samp = train_f.sample(False, 0.1, config.SEED).cache()
         scores = {}
-        for kk in [int(x) for x in a.select_k.split(",")]:
-            m = KMeans(k=kk, seed=config.SEED, maxIter=a.max_iter, featuresCol="features").fit(samp)
+        for kk in candidate_ks:
+            m = KMeans(k=kk, seed=config.SEED, maxIter=max_iter, featuresCol="features").fit(samp)
             scores[kk] = ev.evaluate(m.transform(samp))
             print(f"k={kk} silhouette={scores[kk]:.4f}")
         k = max(scores, key=scores.get)
         print(f"selected k={k}")
 
-    km = KMeans(k=k, seed=config.SEED, maxIter=a.max_iter, featuresCol="features", initMode="k-means||").fit(train_f)
+    km = KMeans(k=k, seed=config.SEED, maxIter=max_iter, featuresCol="features", initMode="k-means||").fit(train_f)
 
     # Threshold from training-set distance distribution
     thr_df = add_scores(train_f, km, float("inf"))
-    threshold = thr_df.approxQuantile("anomaly_score", [a.quantile], 1e-4)[0]
+    threshold = thr_df.approxQuantile("anomaly_score", [quantile], 1e-4)[0]
 
     # Evaluate on ALL flows (attacks included)
     scored = add_scores(pipe.transform(df), km, threshold).cache()
@@ -60,7 +63,7 @@ def main() -> None:
     rec = tp / (tp + fn) if tp + fn else 0.0
     f1 = 2 * prec * rec / (prec + rec) if prec + rec else 0.0
     metrics = {
-        "k": k, "train_on": a.train_on, "quantile": a.quantile, "threshold": threshold,
+        "k": k, "train_on": train_on, "quantile": quantile, "threshold": threshold,
         "tp": tp, "fp": fp, "fn": fn, "tn": tn, "precision": prec, "recall": rec, "f1": f1,
     }
     print(metrics)
@@ -71,11 +74,23 @@ def main() -> None:
     scored.groupBy("cluster").agg(F.count("*").alias("n"), F.round(F.avg("label"), 4).alias("attack_frac"),
                                   F.round(F.avg("anomaly_score"), 4).alias("mean_dist")).orderBy("cluster").show(50)
 
-    pipe.write().overwrite().save(f"{a.model_dir}/pipeline")
-    km.write().overwrite().save(f"{a.model_dir}/kmeans")
-    save_json(spark, metrics, f"{a.model_dir}/metrics_json")
+    pipe.write().overwrite().save(f"{model_dir}/pipeline")
+    km.write().overwrite().save(f"{model_dir}/kmeans")
+    save_json(spark, metrics, f"{model_dir}/metrics_json")
     spark.stop()
 
 
+def _parse_args() -> argparse.Namespace:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--flows", default=config.FLOWS_PARQUET)
+    ap.add_argument("--model-dir", default=config.MODEL_DIR)
+    ap.add_argument("--k", type=int, default=8)
+    ap.add_argument("--select-k", default="", help="comma list; picks k with max silhouette on a 10%% sample")
+    ap.add_argument("--train-on", choices=["normal", "all"], default="normal")
+    ap.add_argument("--quantile", type=float, default=0.99)
+    ap.add_argument("--max-iter", type=int, default=50)
+    return ap.parse_args()
+
+
 if __name__ == "__main__":
-    main()
+    main(**vars(_parse_args()))
