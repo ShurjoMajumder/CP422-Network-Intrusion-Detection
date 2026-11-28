@@ -1,14 +1,17 @@
-import os, sys
-sys.path.insert(0, "/Workspace/Shared/.data/unsw_nb15_ids")
-V = "/Volumes/workspace/default/cp422-unsw-nb15"
-os.environ.update(
-    IDS_RAW=f"{V}/raw/<csv_dir>/UNSW-NB15_1.csv",   # one file first; use [1-4] for all
-    IDS_FLOWS=f"{V}/work/flows",
-    IDS_MODEL_DIR=f"{V}/work/model",
-    IDS_DB="sqlite:////tmp/ids_triage.db",           # local disk; SQLite locking is unreliable on volumes
-    IDS_SHUFFLE_PARTITIONS="16",
-)
-import ingest, train_kmeans, score_batch, stream_portscan
+"""Run the full pipeline end to end with defaults from config.py:
+ingest -> train_kmeans -> score_batch -> stream_portscan.
+"""
+import ingest
+import score_batch
+import stream_portscan
+import train_kmeans
+
+
+def main() -> None:
+    ingest.main()
+    train_kmeans.main()
+    score_batch.main()
+    stream_portscan.main()
 
 for mod, args in [(ingest, []), (train_kmeans, ["--k", "8"]), (score_batch, []),
                   (stream_portscan, ["--duration", "30", "--checkpoint", f"{V}/work/ckpt"])]:

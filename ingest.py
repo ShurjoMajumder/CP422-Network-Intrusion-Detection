@@ -38,21 +38,23 @@ def clean(raw: DataFrame) -> DataFrame:
     return df
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--raw", default=config.RAW_GLOB)
-    ap.add_argument("--out", default=config.FLOWS_PARQUET)
-    a = ap.parse_args()
-
+def main(raw: str = config.RAW_GLOB, out: str = config.FLOWS_PARQUET) -> None:
     spark = config.get_spark("ids-ingest")
-    df = clean(read_raw(spark, a.raw))
-    df.write.mode("overwrite").parquet(a.out)
+    df = clean(read_raw(spark, raw))
+    df.write.mode("overwrite").parquet(out)
 
-    out = spark.read.parquet(a.out)
-    print(f"rows written: {out.count()}")
-    out.groupBy("attack_cat").count().orderBy(F.desc("count")).show(20, truncate=False)
+    written = spark.read.parquet(out)
+    print(f"rows written: {written.count()}")
+    written.groupBy("attack_cat").count().orderBy(F.desc("count")).show(20, truncate=False)
     spark.stop()
 
 
+def _parse_args() -> argparse.Namespace:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--raw", default=config.RAW_GLOB)
+    ap.add_argument("--out", default=config.FLOWS_PARQUET)
+    return ap.parse_args()
+
+
 if __name__ == "__main__":
-    main()
+    main(**vars(_parse_args()))
