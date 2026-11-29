@@ -1,7 +1,10 @@
 """Central configuration. Every path is overridable via environment variable."""
 import os
 
+from dotenv import load_dotenv
 from pyspark.sql import SparkSession
+
+load_dotenv()
 
 # Raw UNSW-NB15 CSVs (UNSW-NB15_1.csv .. _4.csv, no header row). Upload with scripts/hdfs_load.sh.
 RAW_GLOB = os.environ.get("IDS_RAW", "hdfs:///data/unsw_nb15/raw/UNSW-NB15_[1-4].csv")
