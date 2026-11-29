@@ -77,6 +77,7 @@ def main(
     pipe.write().overwrite().save(f"{model_dir}/pipeline")
     km.write().overwrite().save(f"{model_dir}/kmeans")
     save_json(spark, metrics, f"{model_dir}/metrics_json")
+    spark.stop()
 
 
 def _parse_args() -> argparse.Namespace:
