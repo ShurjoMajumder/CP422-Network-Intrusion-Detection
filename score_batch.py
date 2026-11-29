@@ -38,7 +38,7 @@ def main() -> None:
 
     db.write_df(out, "anomalies", a.db, mode="overwrite")
     print(f"anomalies persisted to {a.db}")
-    spark.stop()
+    # spark.stop()
 
 
 if __name__ == "__main__":

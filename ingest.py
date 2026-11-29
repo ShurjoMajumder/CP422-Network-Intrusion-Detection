@@ -46,7 +46,7 @@ def main(raw: str = config.RAW_GLOB, out: str = config.FLOWS_PARQUET) -> None:
     written = spark.read.parquet(out)
     print(f"rows written: {written.count()}")
     written.groupBy("attack_cat").count().orderBy(F.desc("count")).show(20, truncate=False)
-    spark.stop()
+    # spark.stop()  # uncomment for local
 
 
 def _parse_args() -> argparse.Namespace:
