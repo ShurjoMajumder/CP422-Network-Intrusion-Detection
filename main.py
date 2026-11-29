@@ -12,7 +12,7 @@ def main() -> None:
     ingest.main()
     train_kmeans.main()
     score_batch.main()
-    stream_portscan.main()
+    # stream_portscan.main()
 
 if __name__ == "__main__":
     main()
