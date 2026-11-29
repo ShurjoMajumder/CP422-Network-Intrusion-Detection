@@ -32,7 +32,6 @@ def main(flows: str = config.FLOWS_PARQUET, model_dir: str = config.MODEL_DIR, d
 
     db.write_df(out, "anomalies", db_url, mode="overwrite")
     print(f"anomalies persisted to {db_url}")
-    spark.stop()
 
 
 def _parse_args() -> argparse.Namespace:
