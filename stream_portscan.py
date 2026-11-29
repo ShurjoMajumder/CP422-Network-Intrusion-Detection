@@ -84,7 +84,7 @@ def main(
     )
     q.awaitTermination(duration)
     q.stop()
-    spark.stop()
+    # spark.stop()
 
 
 def _parse_args() -> argparse.Namespace:
