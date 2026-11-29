@@ -1,3 +1,7 @@
+# /// script
+# [tool.databricks.environment]
+# environment_version = "6"
+# ///
 """Run the full pipeline end to end with defaults from config.py:
 ingest -> train_kmeans -> score_batch -> stream_portscan.
 """
