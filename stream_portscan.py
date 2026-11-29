@@ -73,7 +73,7 @@ def main(
         if batch_df.isEmpty():
             return
         batch_df.show(truncate=False)
-        db.write_df(batch_df, "alerts", db_url, mode="append")
+        db.write_df(batch_df, "alerts", db_url, mode="append", merge_keys=("window_start", "srcip"))
 
     q = (
         alerts.writeStream.outputMode("append")  # window emitted once, after watermark passes it

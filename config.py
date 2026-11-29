@@ -12,7 +12,8 @@ RAW_GLOB = os.environ.get("IDS_RAW", "hdfs:///data/unsw_nb15/raw/UNSW-NB15_[1-4]
 FLOWS_PARQUET = os.environ.get("IDS_FLOWS", "hdfs:///data/unsw_nb15/parquet/flows")
 # Fitted PipelineModel + KMeansModel + threshold + metrics
 MODEL_DIR = os.environ.get("IDS_MODEL_DIR", "hdfs:///data/unsw_nb15/models/kmeans_v1")
-# Incident-triage database: sqlite:///path/to.db  or  jdbc:postgresql://host:5432/db
+# Incident-triage database: table:<catalog>.<schema> (metastore tables), jdbc:postgresql://host:5432/db,
+# or sqlite:///path/to.db (local only). See db.py.
 DB_URL = os.environ.get("IDS_DB", "sqlite:///ids_triage.db")
 DB_USER = os.environ.get("IDS_DB_USER", "")
 DB_PASSWORD = os.environ.get("IDS_DB_PASSWORD", "")
