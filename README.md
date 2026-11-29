@@ -52,3 +52,16 @@ uv run python -m packet2vec stream -c ... --watch captures/                     
 ```
 
 Flagged packets are grouped per flow per `stream.window_seconds` into one alert. Alerts go to the sinks in `stream.sinks`: the console, a JSON Lines file, or the `packet_alerts` table in the SQLite triage database. `--evaluate` labels the packets from the ground truth and prints running precision and recall. `--threshold` overrides the bundle's decision threshold (a number, `best_f1`, or `recall:0.95`).
+
+### Running on Databricks
+
+`p2v_databricks.py` (repo root) runs the pipeline from the Git folder without a notebook. Open it and press **Run**, or add it as a **Python script** job task and pass the arguments as parameters. It runs on the driver only; Spark isn't used.
+
+1. Build the jar locally (`mvn -f java/parallelpcap/pom.xml package`) and upload `java/parallelpcap/target/parallelpcap.jar` to `/Volumes/workspace/default/cp422-unsw-nb15/p2v/parallelpcap.jar`. `target/` is git-ignored, so the jar isn't in the Git folder.
+2. Dependencies are declared in the script header (`jpype1`, `tensorflow`, `scikit-learn`, `h5py`, `joblib`, `pyyaml`). If your environment doesn't pick them up from the header, add them in the serverless **Environment** panel, or in the job task's environment.
+3. Train and test on a subset (even-numbered files train, odd test, as in the paper):
+   `p2v_databricks.py run --train-files 4 --test-files 2 --num-steps 20001`
+4. Stream with the saved bundle, without retraining:
+   `p2v_databricks.py stream --evaluate` (replays the staged test pcaps), or `p2v_databricks.py stream --watch /Volumes/.../incoming`
+
+The script finds the JVM through `JAVA_HOME`, `/usr/lib/jvm`, or `java` on the PATH. It copies pcaps and ground truth from the Volume to `/tmp/p2v_work`, because h5py, numpy memory-maps and SQLite need local disk. Results are copied back to `<volume>/p2v/`: bundles go to `models/<name>/`, reports and plots to `reports/<name>/`, and alerts to `alerts/<name>/`. Other paths can be changed with `--volume`, `--pcap-dir`, `--labels-dir`, `--jar`, `--out` and `--local`; see `--help`.
