@@ -221,7 +221,8 @@ __marimo__/
 .data
 .claude
 
-# packet2vec port: working data, saved model bundles, alert outputs
+# packet2vec port: working data, saved model bundles, alert outputs, builds
 p2v_work/
 models/
 alerts.jsonl
+java/parallelpcap/target
