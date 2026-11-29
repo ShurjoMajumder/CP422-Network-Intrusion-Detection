@@ -1,0 +1,48 @@
+"""Shared helpers (port of common.py; fixes the missing `import re`)."""
+from __future__ import annotations
+
+import os
+import re
+import time
+from contextlib import ContextDecorator
+from pathlib import Path
+
+
+class timer(ContextDecorator):
+    """Prints how long a block took."""
+
+    def __init__(self, label: str):
+        self.label = label
+
+    def __enter__(self):
+        self.start = time.perf_counter()
+        return self
+
+    def __exit__(self, *exc):
+        print(f"[timer] {self.label}: {time.perf_counter() - self.start:.1f}s", flush=True)
+        return False
+
+
+def natural_keys(text: str):
+    """Sort key so that 2.pcap sorts before 10.pcap."""
+    return [int(c) if c.isdigit() else c.lower() for c in re.split(r"(\d+)", str(text))]
+
+
+def check_path(path) -> Path:
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(f"{p} does not exist")
+    return p
+
+
+def sorted_files(directory, prefix: str = "", suffix: str = "") -> list[Path]:
+    """Files in a directory with the given prefix/suffix, in natural order."""
+    d = check_path(directory)
+    files = [p for p in d.iterdir() if p.is_file() and p.name.startswith(prefix) and p.name.endswith(suffix)]
+    return sorted(files, key=lambda p: natural_keys(p.name))
+
+
+def ensure_dir(path) -> Path:
+    p = Path(path)
+    os.makedirs(p, exist_ok=True)
+    return p

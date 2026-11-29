@@ -220,3 +220,8 @@ __marimo__/
 .streamlit/secrets.toml
 .data
 .claude
+
+# packet2vec port: working data, saved model bundles, alert outputs
+p2v_work/
+models/
+alerts.jsonl

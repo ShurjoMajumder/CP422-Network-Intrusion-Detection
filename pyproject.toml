@@ -27,6 +27,16 @@ dependencies = [
 local = [
     "databricks-connect>=19.1,<20",
 ]
+# packet2vec port (Java ParallelPcap via JPype + TensorFlow word2vec + scikit-learn). Install with:
+#   uv sync --group p2v
+p2v = [
+    "jpype1>=1.5",
+    "tensorflow>=2.16; python_version < '3.14'",
+    "scikit-learn>=1.5",
+    "h5py>=3.11",
+    "joblib>=1.4",
+    "pyyaml>=6.0",
+]
 
 [tool.uv]
 default-groups = []

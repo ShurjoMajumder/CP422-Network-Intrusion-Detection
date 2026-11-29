@@ -1,0 +1,46 @@
+# packet2vec configuration (same keys as the original packet2vec_config.yml, plus labels/model/stream).
+# Relative paths are relative to the directory you run from.
+
+working: p2v_work/output          # all intermediate files and results
+train_data: p2v_work/pcaps_train  # directory of training pcaps
+test_data: p2v_work/pcaps_test    # directory of test pcaps
+
+labels:
+  kind: unsw                      # unsw | darpa | none
+  path: p2v_work/labels           # UNSW-NB15_1..4.csv and/or UNSW-NB15_GT.csv (file, dir, or comma list)
+
+embeddings: null                  # set to a previous working dir to continue its embeddings_model
+
+options:
+  threads: 10
+  debug: false
+
+hyper:                            # paper / original defaults
+  ngram: 2
+  vocab_size: 50000
+  embedding_size: 128
+  batch_size: 128
+  skip_window: 1
+  num_skips: 2
+  num_negative: 64
+  num_steps: 100001               # word2vec steps per intVector file (lower it for quick runs)
+  learning_rate: 1.0
+
+classifiers: [rfc, gnb]
+rfc_estimators: 10                # trees added per training file that contains attacks
+
+model:
+  path: models/packet2vec         # bundle loaded by `stream`
+  startup: auto                   # load | train | auto
+  classifier: rfc
+  save_to: models/packet2vec      # bundle written after `run` / `classifiers` (null to skip)
+  threshold: best_f1              # best_f1 | recall:0.95 | 0.5
+
+stream:
+  batch_packets: 4096
+  batch_millis: 500
+  window_seconds: 10              # flagged packets are grouped per flow per window into one alert
+  sinks: [console, sqlite]        # console | jsonl | sqlite
+  jsonl_path: alerts.jsonl
+  sqlite_path: ids_triage.db      # same SQLite file the flow pipeline uses; table packet_alerts
+  status_seconds: 10
