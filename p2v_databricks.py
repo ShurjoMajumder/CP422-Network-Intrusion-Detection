@@ -15,8 +15,9 @@ can be moved with the P2V_CONFIG environment variable.
 
 What it does:
   1. Finds the JVM (JAVA_HOME, /usr/lib/jvm, or `java` on the PATH) and the jar (default <volume>/p2v/parallelpcap.jar).
-  2. Copies a subset of pcaps (even files to train, odd files to test, as in the paper) and the UNSW-NB15 ground
-     truth from the Volume to local disk, where the Java tokenizer and numpy memory-maps work best.
+  2. Picks a subset of pcaps (even files to train, odd files to test, as in the paper) and links them from the
+     Volume into local folders (stage_pcaps: copy copies them instead). The UNSW-NB15 ground truth is read from
+     the Volume directly. Tokens go straight from Java to Parquet, so nothing large is written to local disk.
   3. Runs the requested mode: run (train + test + save bundle), stream (classify with a saved bundle), or export.
      Java tokenizes on local disk; the packet tables and Spark MLlib models (Word2Vec, classifiers) live under
      spark_dir on the Volume, because serverless Spark cannot read the driver's local disk. The bundle is saved
@@ -48,6 +49,7 @@ DEFAULTS: dict = {
     "out": None,                        # default <volume>/p2v
     "spark_dir": None,                  # Parquet tables + Spark models; default <out>/spark/<model_name>
     "local": "/tmp/p2v_work",
+    "stage_pcaps": "link",              # link: symlink the chosen pcaps from the Volume (no local disk) | copy
     "jvm_heap": "4g",
     "threads": None,                    # default: all cores
     "train_files": 4,
@@ -217,7 +219,24 @@ def _unique_name(p: Path, root: Path) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", "_".join(p.relative_to(root).parts))
 
 
-def stage_pcaps(pcap_dir: Path, local: Path, n_train: int, n_test: int) -> None:
+def _link_or_copy(src: Path, dst: Path, how: str) -> None:
+    if how == "link":
+        src = src.absolute()  # a relative target would resolve against the link's own folder
+        if dst.is_symlink() and Path(os.readlink(dst)) == src:
+            return
+        if dst.exists() or dst.is_symlink():
+            dst.unlink()
+        try:
+            dst.symlink_to(src)
+            return
+        except OSError as e:
+            log(f"cannot symlink {src} ({e}); copying instead")
+    elif dst.is_symlink():  # switching from link to copy
+        dst.unlink()
+    _copy_if_changed(src, dst)
+
+
+def stage_pcaps(pcap_dir: Path, local: Path, n_train: int, n_test: int, how: str = "link") -> None:
     if not pcap_dir.is_dir():
         sys.exit(f"pcap folder {pcap_dir} not found (set `pcap_dir:` in {SETTINGS_FILE})")
     pcaps = sorted((p for p in pcap_dir.rglob("*") if p.is_file() and p.suffix.lower() in (".pcap", ".cap")),
@@ -225,7 +244,7 @@ def stage_pcaps(pcap_dir: Path, local: Path, n_train: int, n_test: int) -> None:
     if not pcaps:
         sys.exit(f"no .pcap files under {pcap_dir}")
     train, test = pcaps[0::2][:n_train], pcaps[1::2][:n_test]
-    log(f"{len(pcaps)} pcaps found; staging {len(train)} for training, {len(test)} for testing")
+    log(f"{len(pcaps)} pcaps found; using {len(train)} for training, {len(test)} for testing ({how})")
     for split, files in (("pcaps_train", train), ("pcaps_test", test)):
         if not files:
             continue
@@ -236,19 +255,16 @@ def stage_pcaps(pcap_dir: Path, local: Path, n_train: int, n_test: int) -> None:
             if old.name not in wanted:
                 old.unlink()
         for f in files:
-            _copy_if_changed(f, d / _unique_name(f, pcap_dir))
+            _link_or_copy(f, d / _unique_name(f, pcap_dir), how)
 
 
 def stage_labels(labels_dir: Path, local: Path) -> None:
+    """Checks the ground truth exists; the Java labeler reads it from the Volume directly."""
     if not labels_dir.is_dir():
         sys.exit(f"labels folder {labels_dir} not found (set `labels_dir:` in {SETTINGS_FILE})")
     found = [p for p in labels_dir.iterdir() if re.fullmatch(r"(?i)UNSW-NB15_(\d+|GT)\.csv", p.name)]
     if not found:
         sys.exit(f"no UNSW-NB15_1..4.csv / UNSW-NB15_GT.csv in {labels_dir}")
-    lab = local / "labels"
-    lab.mkdir(parents=True, exist_ok=True)
-    for f in found:
-        _copy_if_changed(f, lab / f.name)
 
 
 def pipeline_config(s: dict) -> dict:
@@ -265,7 +281,7 @@ def pipeline_config(s: dict) -> dict:
         "spark_dir": str(s["spark_dir"]),
         "train_data": str(local / "pcaps_train"),
         "test_data": str(local / "pcaps_test"),
-        "labels": {"kind": "unsw", "path": str(local / "labels")},
+        "labels": {"kind": "unsw", "path": str(s["labels_dir"])},
         "options": {"threads": s["threads"], "debug": bool(s["debug"])},
         "hyper": s["hyper"],
         "classifiers": s["classifiers"],
@@ -335,11 +351,11 @@ def main() -> None:
 
     ss = s["stream"]
     if s["mode"] == "run":
-        stage_pcaps(s["pcap_dir"], s["local"], s["train_files"], s["test_files"])
+        stage_pcaps(s["pcap_dir"], s["local"], s["train_files"], s["test_files"], s["stage_pcaps"])
         stage_labels(s["labels_dir"], s["local"])
     elif s["mode"] == "stream":
         if ss["source"] == "replay" and not ss["replay_dir"]:
-            stage_pcaps(s["pcap_dir"], s["local"], 0, s["test_files"])
+            stage_pcaps(s["pcap_dir"], s["local"], 0, s["test_files"], s["stage_pcaps"])
         if ss["evaluate"]:
             stage_labels(s["labels_dir"], s["local"])
     cfg = pipeline_config(s)

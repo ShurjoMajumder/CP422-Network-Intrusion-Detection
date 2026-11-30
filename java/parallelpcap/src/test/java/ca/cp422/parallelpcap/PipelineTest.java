@@ -161,6 +161,54 @@ class PipelineTest {
     }
 
     @Test
+    void tokenizerChunksMatchTokenFiles() throws IOException {
+        long t0 = 1421927414L;
+        writeData(t0);
+        Parallel.setThreads(3);
+        Path out = tmp.resolve("work");
+        new ReadPcap(tmp.resolve("pcaps").toString(), new int[] {2}, 100, out.toString(), false).run();
+        Path dict2 = tmp.resolve("dict2/dictionary.bin");
+        ReadPcap.buildDictionary(tmp.resolve("pcaps").toString(), new int[] {2}, 100, dict2.toString(), false);
+        assertArrayEquals(Files.readAllBytes(out.resolve("dict/dictionary.bin")), Files.readAllBytes(dict2));
+        assertTrue(Files.notExists(tmp.resolve("dict2/pcaps")));
+
+        String labels = tmp.resolve("UNSW-NB15_1.csv").toString();
+        Packet2Vec p2v = new Packet2Vec(labels, "unsw", false);
+        int[] y = p2v.generateY(out.resolve("pcaps/1.bin").toString());
+        java.util.List<PacketInfo> info = TokenFiles.readInfo(out.resolve("pcaps/1.bin"));
+        int[][] expected;
+        try (TokenFiles.TokenReader r = new TokenFiles.TokenReader(out.resolve("intVectorVector/intVectorVector_1.bin"))) {
+            expected = r.nextChunk(Integer.MAX_VALUE);
+        }
+        try (PacketTokenizer tok = new PacketTokenizer(dict2.toString(), "unsw", labels)) {
+            tok.open(tmp.resolve("pcaps/1.pcap").toString());
+            int seen = 0;
+            while (true) {
+                PacketTokenizer.TokenChunk c = tok.nextChunk(37);
+                if (c.getSize() == 0) {
+                    break;
+                }
+                assertEquals(seen, c.getFirstIndex());
+                int off = 0;
+                for (int i = 0; i < c.getSize(); i++) {
+                    int k = seen + i;
+                    int[] ids = java.util.Arrays.copyOfRange(c.getIds(), off, off + c.getLengths()[i]);
+                    off += c.getLengths()[i];
+                    assertArrayEquals(expected[k], ids, "packet " + k);
+                    assertEquals(y[k], c.getLabels()[i]);
+                    assertEquals(y[k] == 1, c.getAttackCodes()[i] > 0);
+                    assertEquals(info.get(k).srcIp, c.getSrcIp()[i]);
+                    assertEquals(info.get(k).tsSec, c.getTsSec()[i]);
+                }
+                assertEquals(c.getIds().length, off);
+                seen += c.getSize();
+            }
+            assertEquals(expected.length, seen);
+            assertEquals(java.util.List.of("Normal", "Exploits"), java.util.List.of(tok.categoryNames()));
+        }
+    }
+
+    @Test
     void threadCountDoesNotChangeResults() throws IOException {
         writeData(1000);
         Path a = tmp.resolve("a");
