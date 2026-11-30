@@ -1,0 +1,36 @@
+# Settings for p2v_databricks.py. Edit, then press Run on p2v_databricks.py in the Databricks Git folder.
+# Anything left out uses the default in DEFAULTS at the top of p2v_databricks.py.
+
+mode: run                     # run: train + test + save model | stream: classify with a saved model | export
+
+volume: /Volumes/workspace/default/cp422-unsw-nb15
+# pcap_dir:   /Volumes/workspace/default/cp422-unsw-nb15/raw/unsw/UNSW-NB15 dataset/pcap files
+# labels_dir: /Volumes/workspace/default/cp422-unsw-nb15/raw/unsw/UNSW-NB15 dataset/CSV Files
+# jar:        /Volumes/workspace/default/cp422-unsw-nb15/p2v/parallelpcap.jar
+# out:        /Volumes/workspace/default/cp422-unsw-nb15/p2v      # models/, reports/, alerts/ go here
+local: /tmp/p2v_work          # local working disk (wiped when the compute stops)
+jvm_heap: 4g
+
+train_files: 4                # even-numbered pcaps train, odd-numbered test (as in the paper)
+test_files: 2
+model_name: unsw_v1
+
+hyper:                        # stream mode needs the same values the model was trained with
+  ngram: 2
+  vocab_size: 50000
+  num_steps: 20001            # word2vec steps per training file; the paper used 100001
+
+classifiers: [rfc, gnb]
+
+model:
+  classifier: rfc             # used by stream mode
+  threshold: best_f1          # best_f1 | recall:0.95 | a number
+
+stream:
+  source: replay              # replay: the held-out test pcaps (or replay_dir) | watch: new files in watch_dir
+  # replay_dir: /Volumes/.../some/pcaps
+  # watch_dir: /Volumes/workspace/default/cp422-unsw-nb15/p2v/incoming
+  # idle_exit: 600            # watch: stop after this many seconds without new files
+  evaluate: true              # report precision/recall against the UNSW-NB15 labels
+  sinks: [console, jsonl, sqlite]
+  window_seconds: 10
