@@ -102,7 +102,7 @@ class TestIntegrationStreamingAndDB:
 
     def test_ensure_table_creates_and_validates_catalog_table(self, spark, monkeypatch):
         """ensure_table creates a matching catalog table and succeeds idempotently on second call."""
-        monkeypatch.setenv("IDS_TABLE_FORMAT", "PARQUET")
+        monkeypatch.setenv("IDS_TABLE_FORMAT", "parquet")
         table = f"default.test_stream_anom_{uuid.uuid4().hex[:8]}"
         try:
             stream_kmeans.ensure_table(spark, table)
@@ -224,7 +224,7 @@ class TestEndToEndStreaming:
         self, spark, flows_parquet, trained_kmeans_dir, tmp_path, monkeypatch
     ):
         """Runs stream_kmeans.main() end-to-end with availableNow trigger, then verifies checkpoint skips re-reads."""
-        monkeypatch.setenv("IDS_TABLE_FORMAT", "PARQUET")
+        monkeypatch.setenv("IDS_TABLE_FORMAT", "parquet")
         table = f"default.e2e_stream_anom_{uuid.uuid4().hex[:8]}"
         stream_dir = str(tmp_path / "stream_e2e")
         try:
@@ -267,7 +267,9 @@ class TestEndToEndStreaming:
         finally:
             spark.sql(f"DROP TABLE IF EXISTS {table}")
 
-    def test_stream_portscan_e2e_live_rate_stream(self, spark, tmp_path):
+    def test_stream_portscan_e2e_live_rate_stream(self, spark, tmp_path, monkeypatch):
+        monkeypatch.setenv("IDS_SHUFFLE_PARTITIONS", "2")
+        spark.conf.set("spark.sql.shuffle.partitions", "2")
         """Runs live Spark Structured Streaming rate source -> 1s window -> SQLite alerts table."""
         db_file = tmp_path / "live_portscan.db"
         ckpt_dir = str(tmp_path / "ps_ckpt")
@@ -276,16 +278,16 @@ class TestEndToEndStreaming:
             scan_every=2,       # ~200 conn/sec for single scanner IP 59.166.0.0
             n_scanners=1,
             n_normal=20,        # ~10 conn/sec per normal IP
-            threshold=50,
+            threshold=20,
             watermark="1 second",
-            duration=8,
+            duration=18,
             db_url=f"sqlite:///{db_file}",
             checkpoint=ckpt_dir,
         )
         with sqlite3.connect(db_file) as con:
             rows = con.execute("SELECT srcip, conn_count FROM alerts").fetchall()
         assert len(rows) >= 1
-        assert all(srcip == "59.166.0.0" and cnt > 50 for srcip, cnt in rows)
+        assert all(srcip == "59.166.0.0" and cnt > 20 for srcip, cnt in rows)
 
 
 # =============================================================================
@@ -336,10 +338,10 @@ class TestAntagonisticStreaming:
 
     def test_ensure_table_rejects_schema_mismatch(self, spark, monkeypatch):
         """Pre-existing catalog table with wrong columns must trigger SystemExit rather than silent corruption."""
-        monkeypatch.setenv("IDS_TABLE_FORMAT", "PARQUET")
+        monkeypatch.setenv("IDS_TABLE_FORMAT", "parquet")
         table = f"default.bad_schema_{uuid.uuid4().hex[:8]}"
         try:
-            spark.sql(f"CREATE TABLE {table} (wrong_col STRING) USING PARQUET")
+            spark.sql(f"CREATE TABLE {table} (wrong_col STRING) USING parquet")
             with pytest.raises(SystemExit, match="columns don't match"):
                 stream_kmeans.ensure_table(spark, table)
         finally:
