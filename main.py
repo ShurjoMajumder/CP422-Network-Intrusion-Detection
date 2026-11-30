@@ -9,12 +9,13 @@ import sys
 import ingest
 import score_batch
 import stream_portscan
-import train_kmeans
-
+import train_kmeans 
+import stream_kmeans
 
 def main() -> None:
     ingest.main()
     train_kmeans.main()
+    stream_kmeans.main()
     score_batch.main()
     # stream_portscan.main()
 
