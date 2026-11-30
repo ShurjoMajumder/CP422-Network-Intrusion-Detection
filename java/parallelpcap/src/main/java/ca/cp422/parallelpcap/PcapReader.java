@@ -19,7 +19,6 @@ import java.util.List;
 public final class PcapReader implements Closeable {
     public static final int GLOBAL_HEADER_LEN = 24;
     public static final int RECORD_HEADER_LEN = 16;
-    public static final int LINKTYPE_ETHERNET = 1;
     /** Upper bound on a sane record length; anything larger means the file is corrupt. */
     private static final int MAX_RECORD_LEN = 1 << 20;
 
@@ -30,7 +29,7 @@ public final class PcapReader implements Closeable {
     private final int versionMajor;
     private final int versionMinor;
     private final int snaplen;
-    private final int linkType;
+    private final LinkType linkType;
     private final byte[] recHeader = new byte[RECORD_HEADER_LEN];
     private long packetsRead;
     private boolean truncated;
@@ -56,10 +55,11 @@ public final class PcapReader implements Closeable {
         versionMajor = u16(gh, 4);
         versionMinor = u16(gh, 6);
         snaplen = i32(gh, 16);
-        linkType = i32(gh, 20);
-        if (linkType != LINKTYPE_ETHERNET) {
-            throw new IOException(source + ": unsupported link type " + linkType
-                    + " (only Ethernet, link type 1, is supported, as in the original ParallelPcap)");
+        int code = i32(gh, 20) & 0xFFFF;  // upper bits can carry FCS flags
+        linkType = LinkType.fromCode(code);
+        if (linkType == null) {
+            throw new IOException(source + ": unsupported link type " + code + " (supported: Ethernet 1, "
+                    + "Linux cooked SLL 113, SLL2 276, raw IP 101, IPv4 228)");
         }
     }
 
@@ -105,7 +105,7 @@ public final class PcapReader implements Closeable {
         }
         int usec = (int) (nanos ? frac / 1000 : frac);
         packetsRead++;
-        return new Packet(new PacketHeader(tsSec, usec, incl, orig), data);
+        return new Packet(new PacketHeader(tsSec, usec, incl, orig), data, linkType);
     }
 
     /** Reads up to {@code max} packets; an empty list means end of input. */
@@ -161,7 +161,7 @@ public final class PcapReader implements Closeable {
         return snaplen;
     }
 
-    public int getLinkType() {
+    public LinkType getLinkType() {
         return linkType;
     }
 

@@ -27,7 +27,9 @@ A Java + Python port of [sandialabs/packet2vec](https://github.com/sandialabs/pa
 
 Copy some UNSW-NB15 pcaps from the Volume (`.../UNSW-NB15 dataset/pcap files/`) into a training folder and a test folder. Copy the ground truth (`UNSW-NB15_1.csv` .. `_4.csv` and/or `UNSW-NB15_GT.csv`) into a labels folder. Then point `packet2vec/packet2vec_config.yml` (or a copy of it) at those folders. The defaults are `p2v_work/pcaps_train`, `p2v_work/pcaps_test` and `p2v_work/labels`.
 
-For a quick smoke test without the real data, run `uv run python -m packet2vec.synthetic p2v_work`, which writes small made-up pcaps and labels in the same layout.
+The Java reader supports classic pcap files with Ethernet, Linux cooked capture (SLL/SLL2, which the UNSW-NB15 pcaps use) or raw IP link layers. The n-grams always start 24 bytes after the link-layer header: byte 38 for Ethernet, as in the paper, and byte 40 for SLL.
+
+For a quick smoke test without the real data, run `uv run python -m packet2vec.synthetic p2v_work` (add `--link sll` to mimic the UNSW captures), which writes small made-up pcaps and labels in the same layout.
 
 ### Running
 

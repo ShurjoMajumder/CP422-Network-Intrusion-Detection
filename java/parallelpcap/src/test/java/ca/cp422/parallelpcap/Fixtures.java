@@ -60,12 +60,31 @@ final class Fixtures {
         return f;
     }
 
+    /** Re-wraps an Ethernet frame's IP packet in a 16-byte Linux cooked (SLL) header. */
+    static byte[] sll(byte[] ethernet) {
+        ByteBuffer b = ByteBuffer.allocate(16 + ethernet.length - 14).order(ByteOrder.BIG_ENDIAN);
+        b.putShort((short) 0).putShort((short) 1).putShort((short) 6);
+        b.put(new byte[] {0, 1, 2, 3, 4, 5, 0, 0});
+        b.putShort((short) 0x0800);
+        b.put(ethernet, 14, ethernet.length - 14);
+        return b.array();
+    }
+
+    /** The IP packet of an Ethernet frame (for raw-IP captures). */
+    static byte[] rawIp(byte[] ethernet) {
+        return java.util.Arrays.copyOfRange(ethernet, 14, ethernet.length);
+    }
+
     static byte[] pcap(List<Frame> frames, boolean littleEndian, boolean nanos) {
+        return pcap(frames, littleEndian, nanos, 1);
+    }
+
+    static byte[] pcap(List<Frame> frames, boolean littleEndian, boolean nanos, int linkType) {
         ByteOrder order = littleEndian ? ByteOrder.LITTLE_ENDIAN : ByteOrder.BIG_ENDIAN;
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         ByteBuffer gh = ByteBuffer.allocate(24).order(order);
         gh.putInt(nanos ? 0xa1b23c4d : 0xa1b2c3d4);
-        gh.putShort((short) 2).putShort((short) 4).putInt(0).putInt(0).putInt(65535).putInt(1);
+        gh.putShort((short) 2).putShort((short) 4).putInt(0).putInt(0).putInt(65535).putInt(linkType);
         out.writeBytes(gh.array());
         for (Frame f : frames) {
             ByteBuffer rh = ByteBuffer.allocate(16).order(order);

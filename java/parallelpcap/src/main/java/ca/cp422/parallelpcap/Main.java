@@ -19,8 +19,8 @@ public final class Main {
         if (args.length >= 2 && args[0].equals("info")) {
             int show = args.length > 2 ? Integer.parseInt(args[2]) : 10;
             try (PcapReader r = PcapReader.open(Paths.get(args[1]))) {
-                System.out.printf("version %d.%d, snaplen %d, link type %d, %s timestamps%n", r.getVersionMajor(),
-                        r.getVersionMinor(), r.getSnaplen(), r.getLinkType(), r.isNanosecond() ? "ns" : "us");
+                System.out.printf("version %d.%d, snaplen %d, link type %s, %s timestamps%n", r.getVersionMajor(),
+                        r.getVersionMinor(), r.getSnaplen(), r.getLinkType() + " (" + r.getLinkType().code() + ")", r.isNanosecond() ? "ns" : "us");
                 Packet p;
                 long n = 0;
                 long bytes = 0;
