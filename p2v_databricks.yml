@@ -11,8 +11,8 @@ volume: /Volumes/workspace/default/cp422-unsw-nb15
 local: /tmp/p2v_work          # local working disk (wiped when the compute stops)
 jvm_heap: 4g
 
-train_files: 4                # even-numbered pcaps train, odd-numbered test (as in the paper)
-test_files: 2
+train_files: 2                # even-numbered pcaps train, odd-numbered test (as in the paper)
+test_files: 1
 model_name: unsw_v1
 
 # spark_dir: /Volumes/workspace/default/cp422-unsw-nb15/p2v/spark/unsw_v1   # Parquet + Spark models (must be a Volume)

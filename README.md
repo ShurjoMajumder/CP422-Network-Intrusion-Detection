@@ -21,7 +21,7 @@ A Java + Python port of [sandialabs/packet2vec](https://github.com/sandialabs/pa
 
 1. Install JDK 17+ and Maven (for example `scoop install openjdk maven`).
 2. Build the Java library: `mvn -f java/parallelpcap/pom.xml package` (this also runs the JUnit tests and produces `java/parallelpcap/target/parallelpcap.jar`).
-3. Install the Python dependencies: `uv sync --group p2v`.
+3. Install the Python dependencies: `uv sync` (add `--group p2v-local` for a local pyspark).
 
 ### Data
 
@@ -41,7 +41,7 @@ uv run python -m packet2vec export -c ... --model models/my_model            # b
 
 The phases: `tokens` runs the Java tokenizer on the training pcaps (building the dictionary) and on the test pcaps, then writes one Parquet row per packet (token ids, label, attack category) under `spark_dir`. `embeddings` fits Word2Vec, `features` averages each packet's vectors, and `classifiers` trains and tests the MLlib models. `run` writes test reports (`<clf>_test_report.txt`, `<clf>_metrics.json`) and ROC/PR plots under `working`, then saves a model bundle to `model.save_to`: the dictionary, Word2Vec and classifier models, thresholds and a manifest.
 
-Spark runs on Databricks as is. Locally it needs `uv sync --group p2v --group p2v-local` and Java 17+; on Windows, Spark also needs Hadoop's `winutils` to write files, so Linux or WSL is easier.
+Spark runs on Databricks as is. Locally it needs `uv sync --group p2v-local` and Java 17+; on Windows, Spark also needs Hadoop's `winutils` to write files, so Linux or WSL is easier.
 
 ### Streaming
 
