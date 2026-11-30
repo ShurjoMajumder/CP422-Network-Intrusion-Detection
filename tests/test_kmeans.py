@@ -440,13 +440,12 @@ class TestAntagonisticKMeans:
 
     def test_all_null_feature_row_handled_gracefully(self, spark):
         """A completely NULL flow row must not crash add_features or PipelineModel.transform."""
-        train_df = features.add_features(build_synthetic_flows(spark, n_normal=40, n_attack=0))
+        raw_df = build_synthetic_flows(spark, n_normal=40, n_attack=0)
+        train_df = features.add_features(raw_df)
         pipe = features.build_pipeline().fit(train_df)
 
-        null_row = spark.createDataFrame([tuple(None for _ in train_df.schema.fields)], schema=train_df.schema)
-        # Drop derived columns so add_features recreates them from nulls
-        base_cols = [c for c in null_row.columns if c not in ("proto_grp", "pkt_rate")]
-        transformed = pipe.transform(features.add_features(null_row.select(*base_cols))).first()
+        null_row = spark.createDataFrame([tuple(None for _ in raw_df.schema.fields)], schema=raw_df.schema)
+        transformed = pipe.transform(features.add_features(null_row)).first()
         assert transformed["features"] is not None
         assert all(math.isfinite(x) for x in transformed["features"].toArray())
 
