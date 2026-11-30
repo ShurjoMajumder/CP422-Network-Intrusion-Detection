@@ -16,7 +16,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from packet2vec import parallelpcap as pp
-from packet2vec.common import ensure_dir, natural_keys
+from packet2vec.common import ensure_dir, natural_keys, remove_path
 
 CHUNK_PACKETS = 100_000
 
@@ -85,12 +85,12 @@ def export(cfg: dict, dict_path: str) -> None:
             continue
         out_dir = ensure_dir(spark_path(cfg, "packets", f"split={split}"))
         for old in out_dir.glob("*.parquet"):
-            old.unlink()
+            remove_path(old)
         for pcap in files:
             try:
                 n, mal = write_pcap(tok, pcap, out_dir / f"{pcap.stem}.parquet")
             except Exception as e:  # e.g. a non-pcap file in the folder
-                (out_dir / f"{pcap.stem}.parquet").unlink(missing_ok=True)
+                remove_path(out_dir / f"{pcap.stem}.parquet")
                 print(f"[packets] skipping {pcap.name}: {e}", flush=True)
                 continue
             print(f"[packets] {split}/{pcap.stem}: {n} packets, {mal} malicious", flush=True)
