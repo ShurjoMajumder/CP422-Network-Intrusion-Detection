@@ -301,12 +301,14 @@ def pipeline_config(s: dict) -> dict:
 
 
 def publish(local: Path, out: Path, model_name: str) -> None:
+    from packet2vec.common import replace_file
+
     log(f"model bundle -> {out / 'models' / model_name}")
     reports = out / "reports" / model_name
     reports.mkdir(parents=True, exist_ok=True)
     work = local / "output"
     for f in list(work.glob("*_test_report.txt")) + list(work.glob("*_metrics.json")) + list(work.glob("plots/*.png")):
-        shutil.copyfile(f, reports / f.name)  # copyfile: Volumes may not accept copied file metadata
+        replace_file(f, reports / f.name)
     for f in sorted(reports.glob("*_test_report.txt")):
         print(f.read_text(), flush=True)
     log(f"reports -> {reports}")
@@ -317,8 +319,10 @@ def do_stream(s: dict, cfg: dict) -> None:
     from packet2vec import stream as st
     from packet2vec.sinks import make_sinks
 
+    from packet2vec.common import path_exists
+
     src = Path(cfg["model"]["path"])
-    if not src.is_dir():
+    if not path_exists(src / "manifest.json"):
         sys.exit(f"no model bundle at {src}; run with `mode: run` first")
     (s["local"] / "alerts").mkdir(parents=True, exist_ok=True)
     try:
@@ -339,10 +343,12 @@ def do_stream(s: dict, cfg: dict) -> None:
         st.run(bundle, cfg["stream"], make_sinks(cfg["stream"]["sinks"], cfg["stream"]),
                labels=cfg["labels"] if ss["evaluate"] else None, **kwargs)
     finally:
+        from packet2vec.common import replace_file
+
         alerts = s["out"] / "alerts" / s["model_name"]
         alerts.mkdir(parents=True, exist_ok=True)
         for f in (s["local"] / "alerts").glob("*"):
-            shutil.copyfile(f, alerts / f.name)
+            replace_file(f, alerts / f.name)
         log(f"alerts -> {alerts}")
 
 

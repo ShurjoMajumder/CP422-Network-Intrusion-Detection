@@ -102,20 +102,20 @@ def _versions() -> dict:
 
 
 def bundle_exists(path) -> bool:
-    return (Path(path) / "manifest.json").is_file()
+    from packet2vec.common import path_exists
 
-
-def _copy_dir(src: Path, dest: Path) -> None:
-    from packet2vec.common import copy_tree
-
-    if not src.is_dir():
-        raise BundleError(f"{src} not found; run the full pipeline (or `run`) before saving a bundle")
-    copy_tree(src, dest)
+    return path_exists(Path(path) / "manifest.json")
 
 
 def save_bundle(dest, working, cfg: dict, classifiers: list[str] | None = None) -> Path:
-    """Copies the trained artefacts (Java dictionary, Spark models) into a new bundle at `dest`, replacing any."""
+    """Writes a new bundle at `dest` (replacing any) from the local Java/numpy outputs and the saved Spark models.
+
+    Python writes its own small files into a fresh folder first; the Spark model folders are then copied in with
+    copy_tree (dbutils.fs.cp on Databricks), because Python may not be able to read Spark-written folders on a
+    volume. The manifest is written last, so a bundle without one is incomplete.
+    """
     from packet2vec.classifiers.train import model_path
+    from packet2vec.common import copy_tree, path_exists, remove_path
     from packet2vec.embeddings.train import model_path as w2v_path
 
     working = Path(working)
@@ -125,37 +125,37 @@ def save_bundle(dest, working, cfg: dict, classifiers: list[str] | None = None) 
     for f in (dict_file, emb_file):
         if not f.exists():
             raise BundleError(f"{f} not found; run the full pipeline (or `run`) before saving a bundle")
-    names = [c for c in (classifiers or cfg["classifiers"]) if Path(model_path(cfg, c)).is_dir()]
+    names = [c for c in (classifiers or cfg["classifiers"]) if path_exists(model_path(cfg, c))]
     if not names:
         raise BundleError(f"no trained classifiers under {model_path(cfg, '')}")
+    if not path_exists(w2v_path(cfg)):
+        raise BundleError(f"{w2v_path(cfg)} not found; run the embeddings phase first")
 
     ngram, vocab = read_dictionary_header(dict_file)
     emb = np.load(emb_file, mmap_mode="r")
     if emb.shape[0] != vocab:
         raise BundleError(f"embeddings have {emb.shape[0]} rows but the dictionary vocab_size is {vocab}")
 
-    tmp = dest.with_name(dest.name + ".tmp")
-    from packet2vec.common import remove_path
-
-    remove_path(tmp)
-    tmp.mkdir(parents=True)
-    shutil.copyfile(dict_file, tmp / "dictionary.bin")
-    shutil.copyfile(emb_file, tmp / "embeddings.npy")
-    _copy_dir(Path(w2v_path(cfg)), tmp / "word2vec")
     clf_info = {}
     for c in names:
-        _copy_dir(Path(model_path(cfg, c)), tmp / "classifiers" / c)
-        info = {"path": f"classifiers/{c}"}
         m = working / f"{c}_metrics.json"
-        if m.exists():
-            shutil.copyfile(m, tmp / f"{c}_metrics.json")
-            metrics = json.loads(m.read_text())
-            o = metrics.get("overall_at_0.5", {})
-            info.update(type=metrics.get("model_type"), best_f1_threshold=metrics.get("best_f1_threshold"),
-                        best_f1=metrics.get("best_f1"), roc_auc=o.get("roc_auc"), pr_auc=o.get("pr_auc"))
-        if not info.get("type"):
+        if not m.exists():
             raise BundleError(f"{m} is missing; run the classifiers phase so the model type and threshold are known")
-        clf_info[c] = info
+        metrics = json.loads(m.read_text())
+        o = metrics.get("overall_at_0.5", {})
+        clf_info[c] = {"path": f"classifiers/{c}", "type": metrics.get("model_type"),
+                       "best_f1_threshold": metrics.get("best_f1_threshold"), "best_f1": metrics.get("best_f1"),
+                       "roc_auc": o.get("roc_auc"), "pr_auc": o.get("pr_auc")}
+
+    remove_path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(dict_file, dest / "dictionary.bin")
+    shutil.copyfile(emb_file, dest / "embeddings.npy")
+    for c in names:
+        shutil.copyfile(working / f"{c}_metrics.json", dest / f"{c}_metrics.json")
+    copy_tree(w2v_path(cfg), dest / "word2vec")
+    for c in names:
+        copy_tree(model_path(cfg, c), dest / "classifiers" / c)
 
     emb_meta_file = working / "embeddings_model" / "embeddings_meta.json"
     emb_meta = json.loads(emb_meta_file.read_text()) if emb_meta_file.exists() else {}
@@ -179,16 +179,7 @@ def save_bundle(dest, working, cfg: dict, classifiers: list[str] | None = None) 
         "default_classifier": default,
         "training_pcaps": train_files,
     }
-    (tmp / "manifest.json").write_text(json.dumps(manifest, indent=2))
-    remove_path(dest)
-    try:
-        tmp.rename(dest)
-    except OSError:  # some mounts (e.g. Databricks /Volumes) may not rename directories
-        _copy_dir(tmp, dest)
-        try:
-            remove_path(tmp)
-        except OSError as e:
-            print(f"[bundle] could not remove {tmp}: {e}", flush=True)
+    (dest / "manifest.json").write_text(json.dumps(manifest, indent=2))
     print(f"[bundle] saved {dest} ({', '.join(names)}; default {default})", flush=True)
     return dest
 
@@ -267,7 +258,7 @@ def load_bundle(path, cfg: dict | None = None, classifier: str | None = None, th
             warnings.warn(f"bundle was saved with pyspark {built}, running {pyspark.__version__}")
         clf = load_spark_model(str(path / info["path"]).replace("\\", "/"), info["type"])
     metrics_file = path / f"{name}_metrics.json"
-    metrics = json.loads(metrics_file.read_text()) if metrics_file.exists() else {}
+    metrics = json.loads(metrics_file.read_text()) if metrics_file.is_file() else {}
     if threshold is None:
         threshold = (cfg or {}).get("model", {}).get("threshold", "best_f1")
     thr = choose_threshold(metrics, threshold)
