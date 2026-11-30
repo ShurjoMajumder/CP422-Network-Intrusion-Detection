@@ -12,37 +12,70 @@
 # ///
 """Run the packet2vec pipeline on Databricks (serverless or classic) from the Git folder, without a notebook.
 
-Open this file in the Git folder and press Run: the arguments then come from p2v_databricks.args (edit that file)
-or $P2V_ARGS. As a "Python script" job task, pass them as the task's parameters instead.
-
-  p2v_databricks.py run     [--train-files 4] [--test-files 2] [--num-steps 100001] [--model-name unsw_v1]
-  p2v_databricks.py stream  [--model-name unsw_v1] [--watch /Volumes/.../incoming] [--evaluate]
-  p2v_databricks.py export  [--model-name unsw_v1]
+Edit p2v_databricks.yml (next to this file), then press Run. Command-line arguments are ignored; the settings file
+can be moved with the P2V_CONFIG environment variable.
 
 What it does:
-  1. Finds the JVM (JAVA_HOME, else /usr/lib/jvm) and the jar (--jar, default <volume>/p2v/parallelpcap.jar).
+  1. Finds the JVM (JAVA_HOME, /usr/lib/jvm, or `java` on the PATH) and the jar (default <volume>/p2v/parallelpcap.jar).
   2. Copies a subset of pcaps (even files to train, odd files to test, as in the paper) and the UNSW-NB15 ground
      truth from the Volume to local disk. h5py, numpy memory-maps and SQLite need local disk, not /Volumes.
-  3. Runs `python -m packet2vec ...` with a generated config.
+  3. Runs the requested mode: run (train + test + save bundle), stream (classify with a saved bundle), or export.
   4. Copies the model bundle, reports and alerts back to <volume>/p2v/, because local disk is wiped when the
      compute stops.
-
-Every path can be overridden on the command line; run with --help to see them.
 """
 from __future__ import annotations
 
-import argparse
+import copy
 import glob
 import os
 import re
-import shlex
 import shutil
 import sys
 from pathlib import Path
 
-DEFAULT_VOLUME = os.environ.get("IDS_P2V_VOLUME", "/Volumes/workspace/default/cp422-unsw-nb15")
+import yaml
+
+SETTINGS_FILE = "p2v_databricks.yml"
 DATASET = "raw/unsw/UNSW-NB15 dataset"
-ARGS_FILE = "p2v_databricks.args"
+
+# Defaults for every setting; p2v_databricks.yml only needs the ones you change.
+DEFAULTS: dict = {
+    "mode": "run",                      # run | stream | export
+    "volume": "/Volumes/workspace/default/cp422-unsw-nb15",
+    "pcap_dir": None,                   # default <volume>/raw/unsw/UNSW-NB15 dataset/pcap files
+    "labels_dir": None,                 # default <volume>/raw/unsw/UNSW-NB15 dataset/CSV Files
+    "jar": None,                        # default <volume>/p2v/parallelpcap.jar
+    "out": None,                        # default <volume>/p2v
+    "local": "/tmp/p2v_work",
+    "jvm_heap": "4g",
+    "threads": None,                    # default: all cores
+    "train_files": 4,
+    "test_files": 2,
+    "model_name": "unsw_v1",
+    "debug": False,
+    # Passed through to the packet2vec pipeline (same keys as packet2vec/packet2vec_config.yml).
+    "hyper": {"ngram": 2, "vocab_size": 50000, "num_steps": 20001},
+    "classifiers": ["rfc", "gnb"],
+    "rfc_estimators": 10,
+    "model": {"classifier": "rfc", "threshold": "best_f1"},
+    "stream": {
+        "source": "replay",             # replay (staged test pcaps, or replay_dir) | watch
+        "replay_dir": None,
+        "watch_dir": None,              # e.g. /Volumes/workspace/default/cp422-unsw-nb15/p2v/incoming
+        "idle_exit": None,              # watch: stop after this many seconds without new files
+        "evaluate": True,               # label packets and report precision/recall
+        "sinks": ["console", "jsonl", "sqlite"],
+        "window_seconds": 10,
+        "batch_packets": 4096,
+        "batch_millis": 500,
+        "status_seconds": 10,
+    },
+}
+STREAM_RUNNER_KEYS = ("source", "replay_dir", "watch_dir", "idle_exit", "evaluate")
+
+
+def log(msg: str) -> None:
+    print(f"[p2v_databricks] {msg}", flush=True)
 
 
 def script_dir() -> Path:
@@ -53,39 +86,49 @@ def script_dir() -> Path:
         return Path.cwd()
 
 
-def _in_kernel() -> bool:
-    return "ipykernel" in sys.modules or Path(sys.argv[0]).name.endswith("ipykernel_launcher.py")
+def _merge(base: dict, override: dict) -> dict:
+    out = copy.deepcopy(base)
+    for k, v in (override or {}).items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = _merge(out[k], v)
+        else:
+            out[k] = v
+    return out
 
 
-def default_argv() -> list[str]:
-    """Arguments to use when none are given on a real command line.
-
-    Pressing Run in a Databricks Git folder starts the file in an IPython kernel, whose own arguments
-    (-f connection.json) are not ours. In that case, and when no arguments are given at all, the arguments
-    come from $P2V_ARGS, else from p2v_databricks.args next to this script (# starts a comment), else none.
-    """
-    if not _in_kernel() and len(sys.argv) > 1:
-        return sys.argv[1:]
-    if os.environ.get("P2V_ARGS"):
-        return shlex.split(os.environ["P2V_ARGS"])
-    f = script_dir() / ARGS_FILE
-    if f.is_file():
-        lines = [ln.split("#", 1)[0] for ln in f.read_text().splitlines()]
-        return shlex.split(" ".join(lines))
-    return []
-
-
-def log(msg: str) -> None:
-    print(f"[p2v_databricks] {msg}", flush=True)
+def load_settings() -> dict:
+    path = Path(os.environ.get("P2V_CONFIG") or script_dir() / SETTINGS_FILE)
+    if path.is_file():
+        user = yaml.safe_load(path.read_text()) or {}
+        log(f"settings: {path}")
+    else:
+        user = {}
+        log(f"settings: {path} not found, using defaults")
+    unknown = set(user) - set(DEFAULTS)
+    unknown |= {f"stream.{k}" for k in (user.get("stream") or {}) if k not in DEFAULTS["stream"]}
+    if unknown:
+        sys.exit(f"unknown setting(s) in {path}: {', '.join(sorted(unknown))}")
+    s = _merge(DEFAULTS, user)
+    if s["mode"] not in ("run", "stream", "export"):
+        sys.exit(f"mode must be run, stream or export, not {s['mode']!r}")
+    vol = Path(s["volume"])
+    s["pcap_dir"] = Path(s["pcap_dir"] or vol / DATASET / "pcap files")
+    s["labels_dir"] = Path(s["labels_dir"] or vol / DATASET / "CSV Files")
+    s["jar"] = Path(s["jar"] or vol / "p2v" / "parallelpcap.jar")
+    s["out"] = Path(s["out"] or vol / "p2v")
+    s["local"] = Path(s["local"])
+    s["threads"] = int(s["threads"] or os.cpu_count() or 1)
+    return s
 
 
 def natural(s: str):
     return [int(c) if c.isdigit() else c.lower() for c in re.split(r"(\d+)", s)]
 
 
-def setup_java(jar: Path, local: Path) -> None:
+def setup_java(jar: Path, local: Path, heap: str) -> None:
     if not os.environ.get("JAVA_HOME"):
-        hits = sorted(glob.glob("/usr/lib/jvm/*/lib/server/libjvm.so") + glob.glob("/usr/lib/jvm/*/jre/lib/*/server/libjvm.so"))
+        hits = sorted(glob.glob("/usr/lib/jvm/*/lib/server/libjvm.so")
+                      + glob.glob("/usr/lib/jvm/*/jre/lib/*/server/libjvm.so"))
         if hits:
             os.environ["JAVA_HOME"] = re.split(r"/(?:jre/)?lib/", hits[-1])[0]
         java = shutil.which("java")
@@ -94,11 +137,12 @@ def setup_java(jar: Path, local: Path) -> None:
     log(f"JAVA_HOME={os.environ.get('JAVA_HOME', '(not set; JPype will search)')}")
     if not jar.is_file():
         sys.exit(f"jar not found at {jar}. Build it locally with `mvn -f java/parallelpcap/pom.xml package` and "
-                 f"upload java/parallelpcap/target/parallelpcap.jar there (or pass --jar).")
-    local_jar = local / "parallelpcap.jar"
+                 f"upload java/parallelpcap/target/parallelpcap.jar there (or set `jar:` in {SETTINGS_FILE}).")
     local.mkdir(parents=True, exist_ok=True)
+    local_jar = local / "parallelpcap.jar"
     shutil.copy2(jar, local_jar)
     os.environ["PARALLELPCAP_JAR"] = str(local_jar)
+    os.environ["P2V_JVM_XMX"] = str(heap)
 
 
 def _copy_if_changed(src: Path, dst: Path) -> None:
@@ -110,11 +154,12 @@ def _copy_if_changed(src: Path, dst: Path) -> None:
 
 def _unique_name(p: Path, root: Path) -> str:
     """'pcaps 22-1-2015/1.pcap' -> 'pcaps_22-1-2015_1.pcap', so files from both capture days keep distinct names."""
-    rel = p.relative_to(root)
-    return re.sub(r"[^A-Za-z0-9._-]+", "_", "_".join(rel.parts))
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", "_".join(p.relative_to(root).parts))
 
 
-def stage(pcap_dir: Path, labels_dir: Path, local: Path, n_train: int, n_test: int) -> None:
+def stage_pcaps(pcap_dir: Path, local: Path, n_train: int, n_test: int) -> None:
+    if not pcap_dir.is_dir():
+        sys.exit(f"pcap folder {pcap_dir} not found (set `pcap_dir:` in {SETTINGS_FILE})")
     pcaps = sorted((p for p in pcap_dir.rglob("*") if p.is_file() and p.suffix.lower() in (".pcap", ".cap")),
                    key=lambda p: natural(str(p.relative_to(pcap_dir))))
     if not pcaps:
@@ -125,39 +170,51 @@ def stage(pcap_dir: Path, labels_dir: Path, local: Path, n_train: int, n_test: i
         if not files:
             continue
         d = local / split
-        if d.exists():
-            for old in d.iterdir():  # keep the split exactly as requested on re-runs
-                if old.name not in {_unique_name(f, pcap_dir) for f in files}:
-                    old.unlink()
         d.mkdir(parents=True, exist_ok=True)
+        wanted = {_unique_name(f, pcap_dir) for f in files}
+        for old in d.iterdir():  # keep the split exactly as configured on re-runs
+            if old.name not in wanted:
+                old.unlink()
         for f in files:
             _copy_if_changed(f, d / _unique_name(f, pcap_dir))
-    lab = local / "labels"
-    lab.mkdir(parents=True, exist_ok=True)
+
+
+def stage_labels(labels_dir: Path, local: Path) -> None:
     if not labels_dir.is_dir():
-        sys.exit(f"labels folder {labels_dir} not found (pass --labels-dir)")
+        sys.exit(f"labels folder {labels_dir} not found (set `labels_dir:` in {SETTINGS_FILE})")
     found = [p for p in labels_dir.iterdir() if re.fullmatch(r"(?i)UNSW-NB15_(\d+|GT)\.csv", p.name)]
     if not found:
         sys.exit(f"no UNSW-NB15_1..4.csv / UNSW-NB15_GT.csv in {labels_dir}")
+    lab = local / "labels"
+    lab.mkdir(parents=True, exist_ok=True)
     for f in found:
         _copy_if_changed(f, lab / f.name)
 
 
-def write_config(a, local: Path) -> Path:
-    cfg = f"""working: {local}/output
-train_data: {local}/pcaps_train
-test_data: {local}/pcaps_test
-labels: {{kind: unsw, path: {local}/labels}}
-options: {{threads: {a.threads}, debug: {str(a.debug).lower()}}}
-hyper: {{ngram: [{','.join(str(n) for n in a.ngram)}], vocab_size: {a.vocab_size}, num_steps: {a.num_steps}}}
-classifiers: [{', '.join(a.classifiers)}]
-model: {{path: {local}/models/{a.model_name}, save_to: {local}/models/{a.model_name}, classifier: {a.classifier}}}
-stream: {{sinks: [{', '.join(a.sinks)}], jsonl_path: {local}/alerts/alerts.jsonl,
-          sqlite_path: {local}/alerts/ids_triage.db, window_seconds: {a.window_seconds}}}
-"""
-    path = local / "p2v_databricks.yml"
-    path.write_text(cfg)
-    return path
+def pipeline_config(s: dict) -> dict:
+    """The packet2vec config for this run (also written to <local>/p2v_config.yml for reference)."""
+    from packet2vec import config as p2v_config
+
+    local = s["local"]
+    bundle = str(local / "models" / s["model_name"])
+    stream = {k: v for k, v in s["stream"].items() if k not in STREAM_RUNNER_KEYS}
+    stream.update(jsonl_path=str(local / "alerts" / "alerts.jsonl"),
+                  sqlite_path=str(local / "alerts" / "ids_triage.db"))
+    cfg = {
+        "working": str(local / "output"),
+        "train_data": str(local / "pcaps_train"),
+        "test_data": str(local / "pcaps_test"),
+        "labels": {"kind": "unsw", "path": str(local / "labels")},
+        "options": {"threads": s["threads"], "debug": bool(s["debug"])},
+        "hyper": s["hyper"],
+        "classifiers": s["classifiers"],
+        "rfc_estimators": s["rfc_estimators"],
+        "model": {**s["model"], "path": bundle, "save_to": bundle, "startup": "load"},
+        "stream": stream,
+    }
+    path = local / "p2v_config.yml"
+    path.write_text(yaml.safe_dump(cfg, sort_keys=False))
+    return p2v_config.load(str(path))
 
 
 def publish(local: Path, out: Path, model_name: str) -> None:
@@ -178,92 +235,74 @@ def publish(local: Path, out: Path, model_name: str) -> None:
     log(f"reports -> {reports}")
 
 
-def main(argv=None) -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("mode", choices=["run", "stream", "export"], nargs="?", default="run")
-    ap.add_argument("--volume", default=DEFAULT_VOLUME, help="Unity Catalog volume root")
-    ap.add_argument("--pcap-dir", help=f"default: <volume>/{DATASET}/pcap files")
-    ap.add_argument("--labels-dir", help=f"default: <volume>/{DATASET}/CSV Files")
-    ap.add_argument("--jar", help="default: <volume>/p2v/parallelpcap.jar")
-    ap.add_argument("--out", help="where bundles, reports and alerts are copied; default: <volume>/p2v")
-    ap.add_argument("--local", default="/tmp/p2v_work", help="local working directory")
-    ap.add_argument("--train-files", type=int, default=4)
-    ap.add_argument("--test-files", type=int, default=2)
-    ap.add_argument("--model-name", default="unsw_v1")
-    ap.add_argument("--ngram", type=int, nargs="+", default=[2])
-    ap.add_argument("--vocab-size", type=int, default=50000)
-    ap.add_argument("--num-steps", type=int, default=100001, help="word2vec steps per training file")
-    ap.add_argument("--classifiers", nargs="+", default=["rfc", "gnb"])
-    ap.add_argument("--classifier", default="rfc", help="classifier used by stream")
-    ap.add_argument("--threads", type=int, default=os.cpu_count() or 1)
-    ap.add_argument("--xmx", default=os.environ.get("P2V_JVM_XMX", "4g"), help="JVM heap")
-    ap.add_argument("--debug", action="store_true")
-    # stream options
-    ap.add_argument("--watch", help="stream: process pcaps as they land in this folder (instead of replaying test)")
-    ap.add_argument("--replay", help="stream: pcaps to replay (default: the staged test pcaps)")
-    ap.add_argument("--evaluate", action="store_true", help="stream: report precision/recall against the labels")
-    ap.add_argument("--threshold", help="stream: number, best_f1, or recall:<r>")
-    ap.add_argument("--sinks", nargs="+", default=["console", "jsonl", "sqlite"])
-    ap.add_argument("--window-seconds", type=float, default=10)
-    ap.add_argument("--idle-exit", type=float, help="watch: stop after this many idle seconds")
-    if argv is None:
-        argv = default_argv()
-        log(f"arguments: {' '.join(argv) or '(defaults)'}")
-    a = ap.parse_args(argv)
+def do_stream(s: dict, cfg: dict) -> None:
+    from packet2vec import model_bundle as mb
+    from packet2vec import stream as st
+    from packet2vec.sinks import make_sinks
 
-    vol = Path(a.volume)
-    pcap_dir = Path(a.pcap_dir or vol / DATASET / "pcap files")
-    labels_dir = Path(a.labels_dir or vol / DATASET / "CSV Files")
-    out = Path(a.out or vol / "p2v")
-    local = Path(a.local)
-    os.environ["P2V_JVM_XMX"] = a.xmx
+    src = s["out"] / "models" / s["model_name"]
+    if not src.is_dir():
+        sys.exit(f"no model bundle at {src}; run with `mode: run` first")
+    dest = Path(cfg["model"]["path"])
+    if dest.exists():
+        shutil.rmtree(dest)
+    shutil.copytree(src, dest)
+    (s["local"] / "alerts").mkdir(parents=True, exist_ok=True)
+    try:
+        bundle = mb.load_bundle(dest, cfg)
+    except mb.BundleError as e:
+        sys.exit(f"{e}\nThe `hyper` settings in {SETTINGS_FILE} must match the ones the model was trained with.")
 
-    setup_java(Path(a.jar or vol / "p2v" / "parallelpcap.jar"), local)
-    sys.path.insert(0, str(script_dir()))
-    from packet2vec.main import main as p2v_main
-
-    if a.mode == "run":
-        stage(pcap_dir, labels_dir, local, a.train_files, a.test_files)
-    elif a.mode == "stream" and not (a.watch or a.replay):
-        stage(pcap_dir, labels_dir, local, 0, a.test_files)  # replay the held-out test pcaps
-    elif a.mode == "stream" and a.evaluate:
-        stage(pcap_dir, labels_dir, local, 0, 0)
-    config = write_config(a, local)
-
-    if a.mode == "run":
-        p2v_main(["run", "-c", str(config)])
-        publish(local, out, a.model_name)
-    elif a.mode == "export":
-        p2v_main(["export", "-c", str(config)])
-        publish(local, out, a.model_name)
+    ss = s["stream"]
+    if ss["source"] == "watch":
+        if not ss["watch_dir"]:
+            sys.exit(f"stream.source is watch but stream.watch_dir is not set in {SETTINGS_FILE}")
+        kwargs = {"watch": str(ss["watch_dir"]), "idle_exit": ss["idle_exit"]}
+    elif ss["source"] == "replay":
+        kwargs = {"replay": str(ss["replay_dir"] or s["local"] / "pcaps_test")}
     else:
-        src = out / "models" / a.model_name
-        if not src.is_dir():
-            sys.exit(f"no model bundle at {src}; run `p2v_databricks.py run` first")
-        dest = local / "models" / a.model_name
-        if dest.exists():
-            shutil.rmtree(dest)
-        shutil.copytree(src, dest)
-        (local / "alerts").mkdir(parents=True, exist_ok=True)
-        args = ["stream", "-c", str(config), "--startup", "load"]
-        if a.watch:
-            args += ["--watch", a.watch]
-            if a.idle_exit:
-                args += ["--idle-exit", str(a.idle_exit)]
+        sys.exit(f"stream.source must be replay or watch, not {ss['source']!r}")
+    try:
+        st.run(bundle, cfg["stream"], make_sinks(cfg["stream"]["sinks"], cfg["stream"]),
+               labels=cfg["labels"] if ss["evaluate"] else None, **kwargs)
+    finally:
+        alerts = s["out"] / "alerts" / s["model_name"]
+        alerts.mkdir(parents=True, exist_ok=True)
+        for f in (s["local"] / "alerts").glob("*"):
+            shutil.copy2(f, alerts / f.name)
+        log(f"alerts -> {alerts}")
+
+
+def main() -> None:
+    s = load_settings()
+    log(f"mode: {s['mode']}")
+    setup_java(s["jar"], s["local"], s["jvm_heap"])
+    sys.path.insert(0, str(script_dir()))
+
+    ss = s["stream"]
+    if s["mode"] == "run":
+        stage_pcaps(s["pcap_dir"], s["local"], s["train_files"], s["test_files"])
+        stage_labels(s["labels_dir"], s["local"])
+    elif s["mode"] == "stream":
+        if ss["source"] == "replay" and not ss["replay_dir"]:
+            stage_pcaps(s["pcap_dir"], s["local"], 0, s["test_files"])
+        if ss["evaluate"]:
+            stage_labels(s["labels_dir"], s["local"])
+    cfg = pipeline_config(s)
+
+    from packet2vec.common import timer
+    from packet2vec.main import save_model, train_all
+
+    with timer(s["mode"]):
+        if s["mode"] == "run":
+            train_all(cfg)
+            save_model(cfg, cfg["model"]["save_to"])
+            publish(s["local"], s["out"], s["model_name"])
+        elif s["mode"] == "export":
+            save_model(cfg, cfg["model"]["save_to"])
+            publish(s["local"], s["out"], s["model_name"])
         else:
-            args += ["--replay", a.replay or str(local / "pcaps_test")]
-        if a.evaluate:
-            args.append("--evaluate")
-        if a.threshold:
-            args += ["--threshold", a.threshold]
-        try:
-            p2v_main(args)
-        finally:
-            alerts = out / "alerts" / a.model_name
-            alerts.mkdir(parents=True, exist_ok=True)
-            for f in (local / "alerts").glob("*"):
-                shutil.copy2(f, alerts / f.name)
-            log(f"alerts -> {alerts}")
+            do_stream(s, cfg)
 
 
 if __name__ == "__main__":

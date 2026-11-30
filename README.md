@@ -55,16 +55,11 @@ Flagged packets are grouped per flow per `stream.window_seconds` into one alert.
 
 ### Running on Databricks
 
-`p2v_databricks.py` (repo root) runs the pipeline from the Git folder without a notebook. It runs on the driver only; Spark isn't used. There are two ways to start it:
-
-- **Run button:** the Git folder editor has no field for arguments, so the script reads them from `p2v_databricks.args` next to it (or from the `P2V_ARGS` environment variable). Edit that file, then press **Run**.
-- **Job task:** add it as a **Python script** task and pass the arguments as a JSON list in **Parameters**, e.g. `["stream", "--evaluate"]`.
+`p2v_databricks.py` (repo root) runs the pipeline from the Git folder without a notebook. It runs on the driver only; Spark isn't used. It takes no command-line arguments: every setting comes from **`p2v_databricks.yml`** next to it. Edit that file, then open `p2v_databricks.py` and press **Run**. The same works as a **Python script** job task. Set the `P2V_CONFIG` environment variable to use a different settings file.
 
 1. Build the jar locally (`mvn -f java/parallelpcap/pom.xml package`) and upload `java/parallelpcap/target/parallelpcap.jar` to `/Volumes/workspace/default/cp422-unsw-nb15/p2v/parallelpcap.jar`. `target/` is git-ignored, so the jar isn't in the Git folder.
-2. Dependencies are declared in the script header (`jpype1`, `tensorflow`, `scikit-learn`, `h5py`, `joblib`, `pyyaml`). If your environment doesn't pick them up from the header, add them in the serverless **Environment** panel, or in the job task's environment.
-3. Train and test on a subset (even-numbered files train, odd test, as in the paper):
-   `run --train-files 4 --test-files 2 --num-steps 20001`
-4. Stream with the saved bundle, without retraining:
-   `stream --evaluate` (replays the staged test pcaps), or `stream --watch /Volumes/.../incoming`
+2. Dependencies are declared in the script header (`jpype1`, `tensorflow`, `scikit-learn`, `h5py`, `joblib`, `pyyaml`). If your environment doesn't pick them up, add them in the serverless **Environment** panel.
+3. To train and test, set `mode: run` and choose `train_files`, `test_files` and `hyper.num_steps`. Even-numbered pcaps train and odd-numbered ones test, as in the paper.
+4. To classify with the saved model, without retraining, set `mode: stream`. `stream.source: replay` replays the held-out test pcaps; `stream.source: watch` with `stream.watch_dir` processes new pcaps as they land in a folder. Keep `hyper` the same as in training.
 
-The script finds the JVM through `JAVA_HOME`, `/usr/lib/jvm`, or `java` on the PATH. It copies pcaps and ground truth from the Volume to `/tmp/p2v_work`, because h5py, numpy memory-maps and SQLite need local disk. Results are copied back to `<volume>/p2v/`: bundles go to `models/<name>/`, reports and plots to `reports/<name>/`, and alerts to `alerts/<name>/`. Other paths can be changed with `--volume`, `--pcap-dir`, `--labels-dir`, `--jar`, `--out` and `--local`; see `--help`.
+The script finds the JVM through `JAVA_HOME`, `/usr/lib/jvm`, or `java` on the PATH. It copies pcaps and ground truth from the Volume to `local` (`/tmp/p2v_work`), because h5py, numpy memory-maps and SQLite need local disk. Results are copied back to `<volume>/p2v/`: bundles go to `models/<model_name>/`, reports and plots to `reports/<model_name>/`, and alerts to `alerts/<model_name>/`. The defaults for every setting are listed in `DEFAULTS` at the top of the script, and unknown keys in the YAML are reported as errors.
