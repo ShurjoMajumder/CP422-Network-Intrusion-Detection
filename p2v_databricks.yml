@@ -1,8 +1,8 @@
 # Settings for p2v_databricks.py. Edit, then press Run on p2v_databricks.py in the Databricks Git folder.
 # Anything left out uses the default in DEFAULTS at the top of p2v_databricks.py.
 
-mode: run                     # run: train + test + save model | stream: classify with a saved model | export
-start_at: export              # run only: tokens | embeddings | features | classifiers; later starts reuse the
+mode: export                     # run: train + test + save model | stream: classify with a saved model | export
+start_at: classifiers              # run only: tokens | embeddings | features | classifiers; later starts reuse the
                               # earlier phases' outputs on the Volume (same model_name and spark_dir)
 
 volume: /Volumes/workspace/default/cp422-unsw-nb15
