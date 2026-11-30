@@ -86,6 +86,30 @@ def script_dir() -> Path:
         return Path.cwd()
 
 
+def enable_package_import() -> None:
+    """Makes the repo's packet2vec package importable.
+
+    Pressing Run in a Databricks Git folder executes this file in a long-lived IPython kernel. That kernel can hold a
+    stale directory listing for the repo folder (for example from before a Git pull added packet2vec/), so the
+    import cache is cleared after putting the repo folder first on sys.path.
+    """
+    import importlib
+
+    root = script_dir()
+    if not (root / "packet2vec" / "__init__.py").is_file():
+        sys.exit(f"{root / 'packet2vec'} not found. p2v_databricks.py must sit at the repo root next to the "
+                 "packet2vec/ folder; pull the latest code into the Git folder.")
+    if str(root) in sys.path:
+        sys.path.remove(str(root))
+    sys.path.insert(0, str(root))
+    for name in [m for m in sys.modules if m == "packet2vec" or m.startswith("packet2vec.")]:
+        del sys.modules[name]  # drop modules left over from an earlier Run in the same kernel
+    importlib.invalidate_caches()
+    import packet2vec  # noqa: F401  (fail here, with the path in the message, rather than mid-run)
+
+    log(f"packet2vec from {Path(packet2vec.__file__).parent}")
+
+
 def _merge(base: dict, override: dict) -> dict:
     out = copy.deepcopy(base)
     for k, v in (override or {}).items():
@@ -276,8 +300,8 @@ def do_stream(s: dict, cfg: dict) -> None:
 def main() -> None:
     s = load_settings()
     log(f"mode: {s['mode']}")
+    enable_package_import()
     setup_java(s["jar"], s["local"], s["jvm_heap"])
-    sys.path.insert(0, str(script_dir()))
 
     ss = s["stream"]
     if s["mode"] == "run":
