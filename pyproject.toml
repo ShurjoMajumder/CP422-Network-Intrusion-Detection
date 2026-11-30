@@ -21,8 +21,6 @@ dependencies = [
     "python-dotenv>=1.2.4",
     "scapy>=2.8.0",
     "streamlit>=1.67.0",
-    # packet2vec port: Java ParallelPcap via JPype, Spark MLlib models (pyspark and pyarrow come with Databricks;
-    # locally add `--group p2v-local` for pyspark), scikit-learn for the test report.
     "jpype1>=1.5",
     "scikit-learn>=1.5",
     "joblib>=1.4",
@@ -33,15 +31,10 @@ dependencies = [
 local = [
     "databricks-connect>=19.1,<20",
 ]
-# local Spark for the packet2vec MLlib phases (Linux/WSL, or Windows with Hadoop winutils); not for Databricks
-p2v-local = [
-    "pyspark>=4.0",
-]
 
 [tool.uv]
 default-groups = []
 # databricks-connect bundles its own pyspark; the two cannot be installed together
-conflicts = [[{ group = "local" }, { group = "p2v-local" }]]
 
 [tool.databricks.environment]
 environment_version = '6'
