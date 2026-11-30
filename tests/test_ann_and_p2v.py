@@ -1,12 +1,12 @@
-"""Comprehensive 5-tier + antagonistic test suite for Maaz's ANN and Shurjo's Packet2Vec modules.
+"""Comprehensive 5-tier + antagonistic test suite for Maaz's PySpark ANN and Shurjo's Packet2Vec modules.
 
 Covers:
-  - Maaz   : train_ann.py, synthetic_train.py (pipeline, metrics, latency/size budget, NaN/Inf, defect probes)
-  - Shurjo : packet2vec (config, common, sinks, FlowAggregator, Stats, MLlib classifiers, v2 model_bundle, plots)
+  - Maaz   : train_ann_pyspark.py (CSV loading, NaN/Inf cleaning, label detection, and defect probes)
+  - Shurjo : packet2vec (config, common, sinks, FlowAggregator, MLlib classifiers, v2 model_bundle, plots)
   - Project: CP422 Table A rubric acceptance checks across all repository modules
 
 Attribution: Test cases and assertions were drafted with AI assistance (Gemini)
-and verified directly against train_ann.py, synthetic_train.py, and packet2vec/.
+and verified directly against train_ann_pyspark.py and packet2vec/.
 """
 from __future__ import annotations
 
@@ -14,20 +14,16 @@ import ast
 import json
 import sqlite3
 import struct
-import subprocess
 import sys
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
-import joblib
 import numpy as np
 import pandas as pd
 import pytest
 import yaml
 
-import synthetic_train
-import train_ann
+import train_ann_pyspark
 from packet2vec import common as p2v_common
 from packet2vec import config as p2v_config
 from packet2vec import model_bundle as p2v_bundle
@@ -40,16 +36,15 @@ from packet2vec.plot import plot as p2v_plot
 from tests.conftest import write_raw_unsw_csv
 
 
-def _write_labeled_ann_csv(path: Path, n_normal: int = 250, n_scan: int = 125, n_dos: int = 125) -> Path:
-    """Write a labeled UNSW-NB15-style CSV matching train_ann.FEATURE_COLUMNS."""
-    np.random.seed(42)
-    X = np.vstack([
-        synthetic_train.gen_normal(n_normal),
-        synthetic_train.gen_portscan(n_scan),
-        synthetic_train.gen_dos(n_dos),
-    ])
-    y = np.concatenate([np.zeros(n_normal, dtype=int), np.ones(n_scan + n_dos, dtype=int)])
-    df = pd.DataFrame(X, columns=train_ann.FEATURE_COLUMNS)
+def _write_labeled_ann_csv(path: Path, n_normal: int = 120, n_attack: int = 120) -> Path:
+    """Write a labeled UNSW-NB15-style CSV matching train_ann_pyspark.FEATURE_COLUMNS."""
+    rng = np.random.default_rng(42)
+    n_feat = len(train_ann_pyspark.FEATURE_COLUMNS)
+    X_norm = rng.normal(loc=10.0, scale=2.0, size=(n_normal, n_feat))
+    X_atk = rng.normal(loc=100.0, scale=5.0, size=(n_attack, n_feat))
+    X = np.vstack([X_norm, X_atk])
+    y = np.concatenate([np.zeros(n_normal, dtype=int), np.ones(n_attack, dtype=int)])
+    df = pd.DataFrame(X, columns=train_ann_pyspark.FEATURE_COLUMNS)
     df["label"] = y
     df.to_csv(path, index=False)
     return path
@@ -66,7 +61,6 @@ def _make_dummy_bundle(
 ) -> Path:
     """Write a minimal valid (or intentionally broken) Packet2Vec v2 bundle on disk."""
     dest.mkdir(parents=True, exist_ok=True)
-    # Java CountDictionary binary header: "P2VD", version=1, len(ngram), *ngram, vocab_size
     with open(dest / "dictionary.bin", "wb") as f:
         f.write(b"P2VD")
         f.write(struct.pack("<ii", 1, len(ngram)))
@@ -97,24 +91,27 @@ def _make_dummy_bundle(
 
 
 # =============================================================================
-# 1. UNIT TESTS (MAAZ ANN + SHURJO PACKET2VEC)
+# 1. UNIT TESTS (MAAZ PYSPARK ANN + SHURJO PACKET2VEC)
 # =============================================================================
 class TestUnitAnnAndP2V:
-    """Isolated checks for ANN helpers and Packet2Vec config, helpers, thresholds, and sinks."""
+    """Isolated checks for PySpark ANN data helpers and Packet2Vec config, helpers, and thresholds."""
 
     def test_ann_find_label_column_and_feature_count(self):
         """ANN recognizes standard label column names and expects 20 numeric features."""
-        assert len(train_ann.FEATURE_COLUMNS) == 20
-        assert train_ann.find_label_column(pd.DataFrame({"dur": [1.0], "label": [0]})) == "label"
-        assert train_ann.find_label_column(pd.DataFrame({"dur": [1.0], "Attack": ["DoS"]})) == "Attack"
-        assert train_ann.find_label_column(pd.DataFrame({"dur": [1.0], "my_target_col": [1]})) == "my_target_col"
+        assert len(train_ann_pyspark.FEATURE_COLUMNS) == 20
+        assert train_ann_pyspark.find_label_column(pd.DataFrame({"dur": [1.0], "label": [0]})) == "label"
+        assert train_ann_pyspark.find_label_column(pd.DataFrame({"dur": [1.0], "Attack": ["DoS"]})) == "Attack"
+        assert train_ann_pyspark.find_label_column(pd.DataFrame({"dur": [1.0], "my_target_col": [1]})) == "my_target_col"
 
-    def test_ann_synthetic_generators_shapes_and_finiteness(self):
-        """Synthetic normal, portscan, and DoS generators emit finite 20-column float arrays."""
-        for fn in (synthetic_train.gen_normal, synthetic_train.gen_portscan, synthetic_train.gen_dos):
-            arr = fn(25)
-            assert arr.shape == (25, 20)
-            assert np.all(np.isfinite(arr))
+    def test_ann_load_data_binary_labels_and_multi_csv(self, tmp_path):
+        """load_data concatenates multiple CSVs and maps normal/attack strings to binary 0/1."""
+        _write_labeled_ann_csv(tmp_path / "part1.csv", n_normal=30, n_attack=20)
+        _write_labeled_ann_csv(tmp_path / "part2.csv", n_normal=10, n_attack=15)
+        data, feature_names = train_ann_pyspark.load_data(str(tmp_path))
+        assert feature_names == train_ann_pyspark.FEATURE_COLUMNS
+        assert len(data) == 75
+        assert int(data["label"].sum()) == 35
+        assert set(data["label"].unique()).issubset({0, 1})
 
     def test_p2v_config_load_defaults_and_spark_path(self):
         """Packet2Vec config normalizes int ngram -> list and builds clean Spark paths."""
@@ -155,7 +152,7 @@ class TestUnitAnnAndP2V:
 # 2. INTEGRATION TESTS
 # =============================================================================
 class TestIntegrationAnnAndP2V:
-    """Verify artifacts, Spark MLlib classifier builders, FlowAggregator, and alert sinks connect cleanly."""
+    """Verify Spark MLlib classifier builders, FlowAggregator, alert sinks, bundles, and plots."""
 
     def test_p2v_flow_aggregator_window_watermark_and_sinks(self, tmp_path):
         """FlowAggregator groups flagged packets by 5-tuple/window and flushes cleanly to JSONL and SQLite."""
@@ -176,9 +173,7 @@ class TestIntegrationAnnAndP2V:
         flagged = scores >= 0.5
         agg.add(batch, flagged, scores)
 
-        # Before 2x window slack, nothing flushes yet
         assert agg.flush(watermark=1015.0) == []
-        # Once watermark reaches w0 + 2*window (1000 + 20 = 1020), window emits 1 aggregated alert
         alerts = agg.flush(watermark=1020.0)
         assert len(alerts) == 1
         a = alerts[0]
@@ -196,7 +191,7 @@ class TestIntegrationAnnAndP2V:
         })
         for s in sinks:
             s.write(alerts)
-            s.write(alerts)  # upsert idempotency on SQLite PK
+            s.write(alerts)
             s.close()
 
         assert len(jsonl_path.read_text(encoding="utf-8").strip().splitlines()) == 2
@@ -239,69 +234,18 @@ class TestIntegrationAnnAndP2V:
 
 
 # =============================================================================
-# 3. FUNCTIONAL & END-TO-END TESTS (MAAZ ANN)
-# =============================================================================
-class TestFunctionalAndE2EAnn:
-    """Verify ANN classification accuracy, artifact export, and streaming latency/footprint budget."""
-
-    def test_train_ann_e2e_pipeline_artifacts_and_stream_latency(self, tmp_path, monkeypatch):
-        """Runs train_ann.main() E2E on labeled CSV -> checks accuracy, exported files, size, and latency."""
-        data_dir = tmp_path / "ann_data"
-        data_dir.mkdir()
-        _write_labeled_ann_csv(data_dir / "unsw_labeled.csv", n_normal=250, n_scan=125, n_dos=125)
-        out_dir = tmp_path / "ann_out"
-
-        monkeypatch.setattr(
-            sys,
-            "argv",
-            ["train_ann.py", "--data-dir", str(data_dir), "--out-dir", str(out_dir), "--no-cv"],
-        )
-        pipe, metrics = train_ann.main()
-
-        # Strong separation on normal vs. portscan/DoS
-        assert metrics["accuracy"] >= 0.90
-        assert metrics["auc"] >= 0.95
-        assert metrics["f1"] >= 0.90
-
-        # All expected artifacts exported
-        expected = [
-            "ann_model.joblib",
-            "feature_names.json",
-            "scaler_stats.json",
-            "model_meta.json",
-            "test_metrics.json",
-            "test_predictions.csv",
-            "infer.py",
-        ]
-        for fname in expected:
-            assert (out_dir / fname).is_file(), f"Missing exported ANN artifact: {fname}"
-
-        # Streaming readiness: compact artifact (<500 KB) and fast batch inference (<0.5s for 1000 flows)
-        model_path = out_dir / "ann_model.joblib"
-        assert model_path.stat().st_size < 500_000
-        loaded = joblib.load(model_path)
-        X_bench = synthetic_train.gen_portscan(1000)
-        t0 = time.perf_counter()
-        probs = loaded.predict_proba(X_bench)[:, 1]
-        elapsed = time.perf_counter() - t0
-        assert elapsed < 0.5
-        assert np.all((probs >= 0.0) & (probs <= 1.0))
-
-
-# =============================================================================
-# 4. ACCEPTANCE TESTS (CP422 TABLE A FULL-REPO CHECKS)
+# 3. ACCEPTANCE TESTS (CP422 TABLE A FULL-REPO CHECKS)
 # =============================================================================
 class TestAcceptanceProjectRubric:
-    """Repo-wide Table A checks: syntax, YAML configs, Java ParallelPcap tests, and Above & Beyond presence."""
+    """Repo-wide Table A checks: syntax, docstrings, YAML configs, and Java ParallelPcap tests."""
 
     def test_rubric_all_core_python_files_parse_cleanly(self):
-        """Table A (4 marks): Every core Python deliverable parses cleanly with valid syntax."""
-        repo = Path(train_ann.__file__).resolve().parent
+        """Table A (4 marks): Every core Python deliverable parses cleanly with a module docstring."""
+        repo = Path(train_ann_pyspark.__file__).resolve().parent
         core_files = [
             "config.py", "schema.py", "ingest.py", "features.py", "scoring.py",
             "train_kmeans.py", "score_batch.py", "db.py", "stream_portscan.py",
-            "stream_kmeans.py", "train_ann.py", "synthetic_train.py", "main.py",
-            "p2v_databricks.py",
+            "stream_kmeans.py", "train_ann_pyspark.py", "main.py", "p2v_databricks.py",
         ]
         for fname in core_files:
             src = (repo / fname).read_text(encoding="utf-8")
@@ -310,7 +254,7 @@ class TestAcceptanceProjectRubric:
 
     def test_rubric_yaml_configs_and_java_parallelpcap_present(self):
         """Verify Databricks/Packet2Vec YAML configs parse and Java ParallelPcap + JUnit tests exist."""
-        repo = Path(train_ann.__file__).resolve().parent
+        repo = Path(train_ann_pyspark.__file__).resolve().parent
         for yml in ("p2v_databricks.yml", "packet2vec/packet2vec_config.yml"):
             parsed = yaml.safe_load((repo / yml).read_text(encoding="utf-8"))
             assert isinstance(parsed, dict) and len(parsed) > 0
@@ -323,32 +267,29 @@ class TestAcceptanceProjectRubric:
 
 
 # =============================================================================
-# 5. ANTAGONISTIC / EDGE-CASE TESTS & DEFECT PROBES
+# 4. ANTAGONISTIC / EDGE-CASE TESTS & DEFECT PROBES
 # =============================================================================
 class TestAntagonisticAnnAndP2V:
-    """Hostile inputs and xfail defect probes for train_ann.py and packet2vec/."""
+    """Hostile inputs and xfail defect probes for train_ann_pyspark.py and packet2vec/."""
 
-    def test_ann_handles_nan_and_inf_values_via_imputer(self, tmp_path):
-        """NaN and +/-Inf values in ANN CSV inputs must be imputed cleanly without crashing training."""
-        csv_path = _write_labeled_ann_csv(tmp_path / "dirty_ann.csv", n_normal=100, n_scan=50, n_dos=50)
+    def test_ann_load_data_sanitizes_nan_and_inf(self, tmp_path):
+        """NaN and +/-Inf values in ANN CSV inputs are replaced with finite zeros."""
+        csv_path = _write_labeled_ann_csv(tmp_path / "dirty_ann.csv", n_normal=25, n_attack=25)
         df = pd.read_csv(csv_path)
         df.loc[0, "dur"] = np.inf
         df.loc[1, "sbytes"] = -np.inf
         df.loc[2, "rate"] = np.nan
         df.to_csv(csv_path, index=False)
 
-        X, y, _ = train_ann.load_all_data(str(tmp_path))
-        pipe = train_ann.build_pipeline(X.shape[1])
-        pipe.fit(X, y)
-        probs = pipe.predict_proba(X[:5])[:, 1]
-        assert np.all(np.isfinite(probs))
+        data, feats = train_ann_pyspark.load_data(str(tmp_path))
+        assert np.all(np.isfinite(data[feats].to_numpy(dtype=float)))
 
     def test_ann_rejects_missing_dir_and_missing_label_col(self, tmp_path):
         """Missing data directory and unlabeled DataFrames raise explicit errors."""
         with pytest.raises(FileNotFoundError):
-            train_ann.find_csv_files(str(tmp_path / "nope"))
+            train_ann_pyspark.find_csv_files(str(tmp_path / "nope"))
         with pytest.raises(ValueError, match="label column"):
-            train_ann.find_label_column(pd.DataFrame({"a": [1], "b": [2]}))
+            train_ann_pyspark.find_label_column(pd.DataFrame({"a": [1], "b": [2]}))
 
     def test_p2v_bundle_rejects_incompatible_version_ngram_and_shape(self, tmp_path):
         """load_bundle must reject v1 format, mismatched ngram/vocab_size, and bad embedding shapes."""
@@ -356,22 +297,18 @@ class TestAntagonisticAnnAndP2V:
         cfg["hyper"]["ngram"] = [2]
         cfg["hyper"]["vocab_size"] = 32
 
-        # Wrong format version (v1 TF/sklearn bundle)
         v1 = _make_dummy_bundle(tmp_path / "v1", format_version=1)
         with pytest.raises(p2v_bundle.BundleError, match="format"):
             p2v_bundle.load_bundle(v1, cfg, load_model=False)
 
-        # Wrong n-gram size
         bad_ng = _make_dummy_bundle(tmp_path / "bad_ng", ngram=[3])
         with pytest.raises(p2v_bundle.BundleError, match="ngram"):
             p2v_bundle.load_bundle(bad_ng, cfg, load_model=False)
 
-        # Corrupted embeddings shape
         bad_emb = _make_dummy_bundle(tmp_path / "bad_emb", vocab_size=32, emb_rows=10)
         with pytest.raises(p2v_bundle.BundleError, match="shape"):
             p2v_bundle.load_bundle(bad_emb, cfg, load_model=False)
 
-        # Unknown sink & unknown classifier rejected
         with pytest.raises(ValueError, match="unknown sink"):
             p2v_sinks.make_sinks(["kafka"], {})
         with pytest.raises(ValueError, match="unknown classifier"):
@@ -379,45 +316,51 @@ class TestAntagonisticAnnAndP2V:
 
     @pytest.mark.xfail(
         strict=False,
-        reason="Defect in train_ann.py: export_inference_script omits '--' prefix on feature flags in infer.py.",
+        reason="Defect in train_ann_pyspark.py: MultilayerPerceptronClassifier rejects regParam/regParamType and requires output layer size 2 (not 1).",
     )
-    def test_ann_exported_infer_script_accepts_documented_cli_flags(self, tmp_path):
-        """Antagonistic probe: Generated infer.py should accept documented --dur --spkts ... CLI flags."""
-        data_dir = tmp_path / "d"
+    def test_ann_pyspark_build_pipeline_valid_mllib_config(self, spark):
+        """Antagonistic probe: build_pipeline() must construct a valid binary MLlib MLP (output layer = 2)."""
+        pipe, mlp = train_ann_pyspark.build_pipeline(train_ann_pyspark.FEATURE_COLUMNS, 20)
+        assert len(pipe.getStages()) == 3
+        assert mlp.getLayers()[-1] == 2
+
+    @pytest.mark.xfail(
+        strict=False,
+        reason="Defect in train_ann_pyspark.py: main() calls len(df) on a Spark DataFrame and crashes in build_pipeline().",
+    )
+    def test_ann_pyspark_main_e2e_trains_and_exports(self, spark, tmp_path, monkeypatch):
+        """Antagonistic E2E probe: train_ann_pyspark.main() should run end-to-end and export Spark model + metrics."""
+        data_dir = tmp_path / "ann_data"
         data_dir.mkdir()
-        _write_labeled_ann_csv(data_dir / "train.csv", n_normal=100, n_scan=50, n_dos=50)
-        X, y, feat_names = train_ann.load_all_data(str(data_dir))
-        pipe = train_ann.build_pipeline(X.shape[1]).fit(X, y)
+        _write_labeled_ann_csv(data_dir / "unsw_labeled.csv", n_normal=120, n_attack=120)
+        out_dir = tmp_path / "ann_out"
 
-        out_dir = tmp_path / "out"
-        train_ann.export_model(pipe, feat_names, out_dir)
-        train_ann.export_inference_script(out_dir, feat_names)
-
-        cmd = [sys.executable, str(out_dir / "infer.py"), "--model", str(out_dir / "ann_model.joblib")]
-        for f, val in zip(feat_names, X[0]):
-            cmd.extend([f"--{f}", str(float(val))])
-        res = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
-        assert res.returncode in (0, 1), f"infer.py failed CLI parsing: {res.stderr}"
-        assert "Probability (anomaly):" in res.stdout
+        monkeypatch.setattr(spark, "stop", lambda: None)
+        monkeypatch.setattr(
+            sys,
+            "argv",
+            ["train_ann_pyspark.py", "--data-dir", str(data_dir), "--out-dir", str(out_dir)],
+        )
+        train_ann_pyspark.main()
+        assert (out_dir / "ann_pyspark_model").is_dir()
+        assert (out_dir / "feature_names.json").is_file()
+        assert (out_dir / "test_metrics.json").is_file()
 
     @pytest.mark.xfail(
         strict=False,
-        reason="Defect in train_ann.py: DEFAULT_DATA_DIR holds headerless UNSW-NB15_1..4.csv files, causing find_label_column ValueError.",
+        reason="Defect in train_ann_pyspark.py: default --data-dir is hardcoded to a personal Windows Downloads path.",
     )
-    def test_ann_load_all_data_handles_headerless_unsw_csv(self, tmp_path):
-        """Antagonistic probe: load_all_data should handle raw headerless UNSW-NB15_1.csv files."""
+    def test_ann_pyspark_no_hardcoded_personal_windows_path(self):
+        """Antagonistic probe: Default --data-dir should be portable, not C:/Users/maazm/Downloads."""
+        src = Path(train_ann_pyspark.__file__).read_text(encoding="utf-8")
+        assert "C:/Users/" not in src
+
+    @pytest.mark.xfail(
+        strict=False,
+        reason="Defect in train_ann_pyspark.py: load_data assumes CSV headers and fails on raw headerless UNSW-NB15_1..4.csv.",
+    )
+    def test_ann_pyspark_load_data_handles_headerless_unsw_csv(self, tmp_path):
+        """Antagonistic probe: load_data should handle raw headerless UNSW-NB15_1.csv files."""
         write_raw_unsw_csv(tmp_path / "UNSW-NB15_1.csv", n_normal=40, n_attack=10)
-        X, y, feats = train_ann.load_all_data(str(tmp_path))
-        assert len(y) == 50 and X.shape[0] == 50
-
-    @pytest.mark.xfail(
-        strict=False,
-        reason="Defect in train_ann.py: compute_metrics calls confusion_matrix(...).ravel() without labels=[0,1], crashing on single-class data.",
-    )
-    def test_ann_compute_metrics_handles_single_class_batch(self):
-        """Antagonistic probe: All-normal evaluation batch should not crash confusion_matrix().ravel()."""
-        y_true = np.zeros(10, dtype=int)
-        y_pred = np.zeros(10, dtype=int)
-        y_prob = np.full(10, 0.05)
-        m = train_ann.compute_metrics(y_true, y_pred, y_prob, split_name="single_class")
-        assert m["tn"] == 10 and m["tp"] == 0
+        data, _ = train_ann_pyspark.load_data(str(tmp_path))
+        assert len(data) == 50
