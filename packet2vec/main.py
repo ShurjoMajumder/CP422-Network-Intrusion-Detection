@@ -30,34 +30,39 @@ PERSISTED = {"tokens": ["dict/dictionary.bin"],
 OPTIONAL = {"embeddings_model/embeddings_meta.json"}  # informational only; resuming works without it
 
 
+def _artifact(cfg: dict, rel: str) -> str:
+    """Where a persisted file lives under spark_dir (a Spark blob; see spark_io.py)."""
+    return cfgmod.spark_path(cfg, "artifacts", rel.replace("/", "__").replace(".", "_"))
+
+
 def _persist(cfg: dict, phase: str) -> None:
-    from packet2vec.common import replace_file
+    from packet2vec.spark_io import write_blob
 
     for rel in PERSISTED.get(phase, []):
         src = Path(cfg["working"]) / rel
         if src.exists():
-            replace_file(src, cfgmod.spark_path(cfg, "artifacts", rel))
+            write_blob(_artifact(cfg, rel), src.read_bytes())
 
 
 def _restore(cfg: dict, before: str) -> None:
     """Copies back the persisted outputs of the phases before `before` when they are missing locally."""
-    import shutil
-
-    from packet2vec.common import path_exists
+    from packet2vec.spark_io import read_blob
 
     for phase in PHASES[:PHASES.index(before)]:
         for rel in PERSISTED.get(phase, []):
             local = Path(cfg["working"]) / rel
-            saved = Path(cfgmod.spark_path(cfg, "artifacts", rel))
-            if not local.exists():
-                if rel in OPTIONAL and not path_exists(saved):
+            if local.exists():
+                continue
+            try:
+                data = read_blob(_artifact(cfg, rel))
+            except Exception:
+                if rel in OPTIONAL:
                     continue
-                if not path_exists(saved):
-                    raise SystemExit(f"cannot start at {before}: {local} is missing and was not saved to {saved}. "
-                                     f"Run from an earlier phase first.")
-                local.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(saved, local)
-                print(f"[resume] restored {rel} from {saved}", flush=True)
+                raise SystemExit(f"cannot start at {before}: {local} is missing and no saved copy was found under "
+                                 f"{cfgmod.spark_path(cfg, 'artifacts')}. Run from an earlier phase first.")
+            local.parent.mkdir(parents=True, exist_ok=True)
+            local.write_bytes(data)
+            print(f"[resume] restored {rel} from {_artifact(cfg, rel)}", flush=True)
 
 
 def tokens(cfg: dict) -> None:
@@ -91,7 +96,7 @@ def classifiers(cfg: dict) -> list[str]:
     unknown = [n for n in cfg["classifiers"] if n not in tr.NAMES]
     if unknown:
         raise SystemExit(f"unknown classifier(s) {unknown} (use {', '.join(tr.NAMES)})")
-    done, failed = [], {}
+    done, failed, models = [], {}, {}
     for name in cfg["classifiers"]:
         try:
             with timer(f"train {name}"):
@@ -99,6 +104,7 @@ def classifiers(cfg: dict) -> list[str]:
             with timer(f"test {name}"):
                 ct.test_classifier(cfg, model, name)
             done.append(name)
+            models[name] = model
         except Exception as e:
             traceback.print_exc()
             failed[name] = f"{type(e).__name__}: {e}"
@@ -106,6 +112,7 @@ def classifiers(cfg: dict) -> list[str]:
     if not done:
         raise RuntimeError(f"every classifier failed: {failed}")
     cfg["_trained_classifiers"] = done
+    cfg["_trained_models"] = models
     if failed:
         print(f"[classifiers] trained {done}; failed {list(failed)}", flush=True)
     return done
@@ -126,7 +133,7 @@ def train_all(cfg: dict, start_at: str = "tokens") -> None:
 def save_model(cfg: dict, dest) -> Path:
     from packet2vec.model_bundle import save_bundle
 
-    return save_bundle(dest, cfg["working"], cfg, cfg.get("_trained_classifiers"))
+    return save_bundle(dest, cfg["working"], cfg, cfg.get("_trained_classifiers"), cfg.get("_trained_models"))
 
 
 def stream(cfg: dict, args) -> None:

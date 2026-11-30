@@ -1,25 +1,28 @@
 """Pre-trained model bundles: one folder with everything inference needs, so `stream` can start without training.
 
-models/<name>/
-  manifest.json           settings, thresholds, versions, training files
-  dictionary.bin          n-gram dictionary (Java format)
-  embeddings.npy          [vocab_size, embedding_size] float32 Word2Vec vectors by dictionary id (Java featurizer)
-  word2vec/               Spark Word2VecModel
-  classifiers/<clf>/      Spark classification model per classifier (rfc, gnb, lr, mlp)
-  <clf>_metrics.json      test report per classifier (if the test phase ran)
+Everything in a bundle is written and read through Spark, because Python's /Volumes mount on Databricks serverless
+is unreliable (see spark_io.py). Small files are blobs (one-row Parquet tables):
 
-Loading needs a SparkSession for the classifier. On Databricks serverless the bundle must be on a /Volumes path so
-Spark can read it.
+models/<name>/
+  manifest/               blob: JSON settings, thresholds, versions, training files (written last)
+  dictionary/             blob: n-gram dictionary (Java format; unpacked to local disk for the Java featurizer)
+  embeddings/             blob: .npy [vocab_size, embedding_size] float32 Word2Vec vectors by dictionary id
+  metrics_<clf>/          blob: test report per classifier
+  word2vec/               Spark Word2VecModel
+  classifiers/<clf>/      classification model per classifier (MLlib, or packet2vec's Gaussian NB)
+
+Loading needs a SparkSession. On Databricks serverless the bundle must be on a /Volumes path.
 """
 from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import io
 import json
 import platform
-import shutil
 import struct
 import subprocess
+import tempfile
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -28,7 +31,7 @@ import numpy as np
 
 from packet2vec import parallelpcap as pp
 
-FORMAT_VERSION = 2
+FORMAT_VERSION = 3
 # NgramOperator.OFFSET in the Java library: n-grams start 38 bytes into an Ethernet frame, i.e. 24 bytes after the
 # link-layer header for any supported link type (40 for Linux cooked captures such as UNSW-NB15's).
 NGRAM_OFFSET = 38
@@ -46,11 +49,13 @@ class Bundle:
     classifier: object
     classifier_name: str
     threshold: float
+    local_dir: Path
     metrics: dict = field(default_factory=dict)
 
     @property
     def dict_path(self) -> Path:
-        return self.path / "dictionary.bin"
+        """Local copy of the dictionary (the Java featurizer reads a file)."""
+        return self.local_dir / "dictionary.bin"
 
     @property
     def ngram(self) -> list[int]:
@@ -61,18 +66,25 @@ class Bundle:
         return self.path.name
 
 
-def read_dictionary_header(path) -> tuple[list[int], int]:
-    """(ngram sizes, vocab_size) from a dictionary.bin written by the Java CountDictionary."""
-    with open(path, "rb") as f:
-        head = f.read(12)
-        if len(head) < 12 or head[:4] != b"P2VD":
-            raise BundleError(f"{path} is not a packet2vec dictionary")
-        version, n = struct.unpack("<ii", head[4:12])
-        if version != 1:
-            raise BundleError(f"{path}: unsupported dictionary version {version}")
-        sizes = list(struct.unpack(f"<{n}i", f.read(4 * n)))
-        (vocab,) = struct.unpack("<i", f.read(4))
+def _sub(path, *parts) -> str:
+    return "/".join([str(path).replace("\\", "/").rstrip("/"), *parts])
+
+
+def parse_dictionary_header(data: bytes, where: str = "dictionary") -> tuple[list[int], int]:
+    """(ngram sizes, vocab_size) from the bytes of a dictionary written by the Java CountDictionary."""
+    if len(data) < 12 or data[:4] != b"P2VD":
+        raise BundleError(f"{where} is not a packet2vec dictionary")
+    version, n = struct.unpack_from("<ii", data, 4)
+    if version != 1:
+        raise BundleError(f"{where}: unsupported dictionary version {version}")
+    sizes = list(struct.unpack_from(f"<{n}i", data, 12))
+    (vocab,) = struct.unpack_from("<i", data, 12 + 4 * n)
     return sizes, vocab
+
+
+def read_dictionary_header(path) -> tuple[list[int], int]:
+    with open(path, "rb") as f:
+        return parse_dictionary_header(f.read(4096), str(path))
 
 
 def _git_sha() -> str | None:
@@ -102,60 +114,65 @@ def _versions() -> dict:
 
 
 def bundle_exists(path) -> bool:
-    from packet2vec.common import path_exists
+    from packet2vec.spark_io import blob_exists
 
-    return path_exists(Path(path) / "manifest.json")
+    return blob_exists(_sub(path, "manifest"))
 
 
-def save_bundle(dest, working, cfg: dict, classifiers: list[str] | None = None) -> Path:
-    """Writes a new bundle at `dest` (replacing any) from the local Java/numpy outputs and the saved Spark models.
+def _save_model(model, path: str) -> None:
+    if hasattr(model, "predict_proba_numpy"):  # packet2vec's Gaussian NB
+        model.save(path)
+    else:
+        model.write().overwrite().save(path)
 
-    Python writes its own small files into a fresh folder first; the Spark model folders are then copied in with
-    copy_tree (dbutils.fs.cp on Databricks), because Python may not be able to read Spark-written folders on a
-    volume. The manifest is written last, so a bundle without one is incomplete.
+
+def save_bundle(dest, working, cfg: dict, classifiers: list[str] | None = None, models: dict | None = None) -> Path:
+    """Writes a bundle at `dest` from the local Java/numpy outputs and the trained models.
+
+    `models` maps classifier name -> fitted model (from the classifiers phase); names without one are loaded from
+    spark_dir. The manifest is written last, so a bundle without one is incomplete.
     """
-    from packet2vec.classifiers.train import model_path
-    from packet2vec.common import copy_tree, path_exists, remove_path
-    from packet2vec.embeddings.train import model_path as w2v_path
+    from packet2vec.classifiers.train import load_model, model_path
+    from packet2vec.embeddings.train import load as load_w2v
+    from packet2vec.spark_io import write_blob, write_json
 
     working = Path(working)
     dest = Path(dest)
+    models = models or {}
     dict_file = working / "dict" / "dictionary.bin"
     emb_file = working / "embeddings_model" / "embeddings.npy"
     for f in (dict_file, emb_file):
         if not f.exists():
             raise BundleError(f"{f} not found; run the full pipeline (or `run`) before saving a bundle")
-    names = [c for c in (classifiers or cfg["classifiers"]) if path_exists(model_path(cfg, c))]
-    if not names:
-        raise BundleError(f"no trained classifiers under {model_path(cfg, '')}")
-    if not path_exists(w2v_path(cfg)):
-        raise BundleError(f"{w2v_path(cfg)} not found; run the embeddings phase first")
-
-    ngram, vocab = read_dictionary_header(dict_file)
-    emb = np.load(emb_file, mmap_mode="r")
-    if emb.shape[0] != vocab:
-        raise BundleError(f"embeddings have {emb.shape[0]} rows but the dictionary vocab_size is {vocab}")
-
-    clf_info = {}
+    names = list(classifiers or cfg["classifiers"])
+    clf_info, metrics_by_name = {}, {}
     for c in names:
         m = working / f"{c}_metrics.json"
         if not m.exists():
             raise BundleError(f"{m} is missing; run the classifiers phase so the model type and threshold are known")
         metrics = json.loads(m.read_text())
+        metrics_by_name[c] = metrics
         o = metrics.get("overall_at_0.5", {})
         clf_info[c] = {"path": f"classifiers/{c}", "type": metrics.get("model_type"),
                        "best_f1_threshold": metrics.get("best_f1_threshold"), "best_f1": metrics.get("best_f1"),
                        "roc_auc": o.get("roc_auc"), "pr_auc": o.get("pr_auc")}
+    if not names:
+        raise BundleError("no trained classifiers to save")
 
-    remove_path(dest)
-    dest.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(dict_file, dest / "dictionary.bin")
-    shutil.copyfile(emb_file, dest / "embeddings.npy")
+    dict_bytes = dict_file.read_bytes()
+    ngram, vocab = parse_dictionary_header(dict_bytes, str(dict_file))
+    emb = np.load(emb_file, mmap_mode="r")
+    if emb.shape[0] != vocab:
+        raise BundleError(f"embeddings have {emb.shape[0]} rows but the dictionary vocab_size is {vocab}")
+
+    write_blob(_sub(dest, "dictionary"), dict_bytes)
+    write_blob(_sub(dest, "embeddings"), emb_file.read_bytes())
     for c in names:
-        shutil.copyfile(working / f"{c}_metrics.json", dest / f"{c}_metrics.json")
-    copy_tree(w2v_path(cfg), dest / "word2vec")
+        write_json(_sub(dest, f"metrics_{c}"), metrics_by_name[c])
+    load_w2v(cfg).write().overwrite().save(_sub(dest, "word2vec"))
     for c in names:
-        copy_tree(model_path(cfg, c), dest / "classifiers" / c)
+        model = models.get(c) or load_model(model_path(cfg, c), clf_info[c]["type"])
+        _save_model(model, _sub(dest, "classifiers", c))
 
     emb_meta_file = working / "embeddings_model" / "embeddings_meta.json"
     emb_meta = json.loads(emb_meta_file.read_text()) if emb_meta_file.exists() else {}
@@ -164,7 +181,7 @@ def save_bundle(dest, working, cfg: dict, classifiers: list[str] | None = None) 
     if train_dir.is_dir():
         train_files = [{"name": p.name, "bytes": p.stat().st_size} for p in sorted(train_dir.iterdir()) if p.is_file()]
     default = cfg["model"].get("classifier") if cfg["model"].get("classifier") in names else names[0]
-    manifest = {
+    write_json(_sub(dest, "manifest"), {
         "format_version": FORMAT_VERSION,
         "created_at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds"),
         "git_sha": _git_sha(),
@@ -178,8 +195,7 @@ def save_bundle(dest, working, cfg: dict, classifiers: list[str] | None = None) 
         "classifiers": clf_info,
         "default_classifier": default,
         "training_pcaps": train_files,
-    }
-    (dest / "manifest.json").write_text(json.dumps(manifest, indent=2))
+    })
     print(f"[bundle] saved {dest} ({', '.join(names)}; default {default})", flush=True)
     return dest
 
@@ -212,7 +228,7 @@ def check_compatible(manifest: dict, cfg: dict | None) -> list[str]:
     problems = []
     if manifest.get("format_version") != FORMAT_VERSION:
         problems.append(f"bundle format {manifest.get('format_version')} != supported {FORMAT_VERSION} "
-                        "(bundles from the TensorFlow/scikit-learn version must be retrained)")
+                        "(retrain, or re-save it with `mode: export`)")
     if manifest.get("ngram_offset") != NGRAM_OFFSET:
         problems.append(f"bundle n-gram offset {manifest.get('ngram_offset')} != {NGRAM_OFFSET}")
     if cfg is not None:
@@ -226,21 +242,27 @@ def check_compatible(manifest: dict, cfg: dict | None) -> list[str]:
 
 def load_bundle(path, cfg: dict | None = None, classifier: str | None = None, threshold=None,
                 load_model: bool = True) -> Bundle:
-    """Validates and loads a bundle. With load_model=False the Spark classifier is not loaded (no Spark needed)."""
+    """Validates and loads a bundle (needs Spark). With load_model=False the classifier itself is not loaded."""
+    from packet2vec.spark_io import read_blob, read_json
+
     path = Path(path)
-    if not bundle_exists(path):
-        raise BundleError(f"no model bundle at {path} (missing manifest.json)")
-    manifest = json.loads((path / "manifest.json").read_text())
+    try:
+        manifest = read_json(_sub(path, "manifest"))
+    except Exception as e:
+        raise BundleError(f"no model bundle at {path} (cannot read its manifest: {type(e).__name__})") from e
     problems = check_compatible(manifest, cfg)
     if problems:
         raise BundleError(f"bundle {path} does not match the configuration: " + "; ".join(problems))
 
-    ngram, vocab = read_dictionary_header(path / "dictionary.bin")
+    dict_bytes = read_blob(_sub(path, "dictionary"))
+    ngram, vocab = parse_dictionary_header(dict_bytes, f"{path}/dictionary")
     if ngram != manifest["ngram"] or vocab != manifest["vocab_size"]:
-        raise BundleError(f"{path}/dictionary.bin does not match manifest.json")
-    emb = np.load(path / "embeddings.npy").astype(np.float32)
+        raise BundleError(f"{path}/dictionary does not match the manifest")
+    local_dir = Path(tempfile.mkdtemp(prefix=f"p2v_bundle_{path.name}_"))
+    (local_dir / "dictionary.bin").write_bytes(dict_bytes)
+    emb = np.load(io.BytesIO(read_blob(_sub(path, "embeddings")))).astype(np.float32)
     if emb.shape != (manifest["vocab_size"], manifest["embedding_size"]):
-        raise BundleError(f"{path}/embeddings.npy has shape {emb.shape}, expected "
+        raise BundleError(f"{path}/embeddings has shape {emb.shape}, expected "
                           f"({manifest['vocab_size']}, {manifest['embedding_size']})")
 
     name = classifier or (cfg or {}).get("model", {}).get("classifier") or manifest["default_classifier"]
@@ -256,10 +278,12 @@ def load_bundle(path, cfg: dict | None = None, classifier: str | None = None, th
         built = manifest.get("versions", {}).get("pyspark", "")
         if built.split(".")[:1] != pyspark.__version__.split(".")[:1]:
             warnings.warn(f"bundle was saved with pyspark {built}, running {pyspark.__version__}")
-        clf = load_spark_model(str(path / info["path"]).replace("\\", "/"), info["type"])
-    metrics_file = path / f"{name}_metrics.json"
-    metrics = json.loads(metrics_file.read_text()) if metrics_file.is_file() else {}
+        clf = load_spark_model(_sub(path, info["path"]), info["type"])
+    try:
+        metrics = read_json(_sub(path, f"metrics_{name}"))
+    except Exception:
+        metrics = {}
     if threshold is None:
         threshold = (cfg or {}).get("model", {}).get("threshold", "best_f1")
     thr = choose_threshold(metrics, threshold)
-    return Bundle(path, manifest, emb, clf, name, thr, metrics)
+    return Bundle(path, manifest, emb, clf, name, thr, local_dir, metrics)

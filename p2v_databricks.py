@@ -300,18 +300,27 @@ def pipeline_config(s: dict) -> dict:
     return loaded
 
 
-def publish(local: Path, out: Path, model_name: str) -> None:
+def _copy_out(files, dest_dir: Path, what: str) -> None:
+    """Best-effort copy of local outputs to the Volume for browsing. The /Volumes mount on serverless can refuse
+    writes, so a failure here is a warning, not an error: the bundle and Spark data are written through Spark."""
     from packet2vec.common import replace_file
 
+    try:
+        dest_dir.mkdir(parents=True, exist_ok=True)
+        for f in files:
+            replace_file(f, dest_dir / f.name)
+        log(f"{what} -> {dest_dir}")
+    except OSError as e:
+        log(f"warning: could not copy {what} to {dest_dir} ({e}); they are still under the local working folder")
+
+
+def publish(local: Path, out: Path, model_name: str) -> None:
     log(f"model bundle -> {out / 'models' / model_name}")
-    reports = out / "reports" / model_name
-    reports.mkdir(parents=True, exist_ok=True)
     work = local / "output"
-    for f in list(work.glob("*_test_report.txt")) + list(work.glob("*_metrics.json")) + list(work.glob("plots/*.png")):
-        replace_file(f, reports / f.name)
-    for f in sorted(reports.glob("*_test_report.txt")):
+    files = list(work.glob("*_test_report.txt")) + list(work.glob("*_metrics.json")) + list(work.glob("plots/*.png"))
+    for f in sorted(work.glob("*_test_report.txt")):
         print(f.read_text(), flush=True)
-    log(f"reports -> {reports}")
+    _copy_out(files, out / "reports" / model_name, "reports")
 
 
 def do_stream(s: dict, cfg: dict) -> None:
@@ -319,10 +328,8 @@ def do_stream(s: dict, cfg: dict) -> None:
     from packet2vec import stream as st
     from packet2vec.sinks import make_sinks
 
-    from packet2vec.common import path_exists
-
     src = Path(cfg["model"]["path"])
-    if not path_exists(src / "manifest.json"):
+    if not mb.bundle_exists(src):
         sys.exit(f"no model bundle at {src}; run with `mode: run` first")
     (s["local"] / "alerts").mkdir(parents=True, exist_ok=True)
     try:
@@ -343,13 +350,7 @@ def do_stream(s: dict, cfg: dict) -> None:
         st.run(bundle, cfg["stream"], make_sinks(cfg["stream"]["sinks"], cfg["stream"]),
                labels=cfg["labels"] if ss["evaluate"] else None, **kwargs)
     finally:
-        from packet2vec.common import replace_file
-
-        alerts = s["out"] / "alerts" / s["model_name"]
-        alerts.mkdir(parents=True, exist_ok=True)
-        for f in (s["local"] / "alerts").glob("*"):
-            replace_file(f, alerts / f.name)
-        log(f"alerts -> {alerts}")
+        _copy_out(list((s["local"] / "alerts").glob("*")), s["out"] / "alerts" / s["model_name"], "alerts")
 
 
 def main() -> None:
