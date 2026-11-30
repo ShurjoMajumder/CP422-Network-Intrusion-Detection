@@ -27,32 +27,32 @@ PHASES = ["tokens", "embeddings", "features", "classifiers"]
 # with start_at on fresh compute (where the local working dir is gone).
 PERSISTED = {"tokens": ["dict/dictionary.bin"],
              "embeddings": ["embeddings_model/embeddings.npy", "embeddings_model/embeddings_meta.json"]}
+OPTIONAL = {"embeddings_model/embeddings_meta.json"}  # informational only; resuming works without it
 
 
 def _persist(cfg: dict, phase: str) -> None:
-    import shutil
-
-    from packet2vec.common import remove_path
+    from packet2vec.common import replace_file
 
     for rel in PERSISTED.get(phase, []):
         src = Path(cfg["working"]) / rel
         if src.exists():
-            dest = Path(cfgmod.spark_path(cfg, "artifacts", rel))
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            remove_path(dest)
-            shutil.copyfile(src, dest)
+            replace_file(src, cfgmod.spark_path(cfg, "artifacts", rel))
 
 
 def _restore(cfg: dict, before: str) -> None:
     """Copies back the persisted outputs of the phases before `before` when they are missing locally."""
     import shutil
 
+    from packet2vec.common import path_exists
+
     for phase in PHASES[:PHASES.index(before)]:
         for rel in PERSISTED.get(phase, []):
             local = Path(cfg["working"]) / rel
             saved = Path(cfgmod.spark_path(cfg, "artifacts", rel))
             if not local.exists():
-                if not saved.exists():
+                if rel in OPTIONAL and not path_exists(saved):
+                    continue
+                if not path_exists(saved):
                     raise SystemExit(f"cannot start at {before}: {local} is missing and was not saved to {saved}. "
                                      f"Run from an earlier phase first.")
                 local.parent.mkdir(parents=True, exist_ok=True)

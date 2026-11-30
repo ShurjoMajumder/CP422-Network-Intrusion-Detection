@@ -84,17 +84,27 @@ class GaussianNBModel:
         d = np.clip(ll[:, 0] - ll[:, 1], -700, 700)
         return 1.0 / (1.0 + np.exp(d))
 
-    def save(self, path) -> None:
-        from packet2vec.common import remove_path
+    def to_json(self) -> str:
+        return json.dumps({"type": MODEL_TYPE, "featuresCol": self.featuresCol, "log_prior": self.log_prior.tolist(),
+                           "means": self.means.tolist(), "var": self.var.tolist()})
 
-        p = Path(path)
-        remove_path(p)
-        p.mkdir(parents=True, exist_ok=True)
-        (p / "model.json").write_text(json.dumps({
-            "type": MODEL_TYPE, "featuresCol": self.featuresCol, "log_prior": self.log_prior.tolist(),
-            "means": self.means.tolist(), "var": self.var.tolist()}))
+    @staticmethod
+    def from_json(text: str) -> "GaussianNBModel":
+        d = json.loads(text)
+        return GaussianNBModel(np.array(d["log_prior"]), np.array(d["means"]), np.array(d["var"]), d["featuresCol"])
+
+    def save(self, path) -> None:
+        """Saved through Spark (one-line text file), like the MLlib models, so it can live next to them on a volume."""
+        from packet2vec.spark import get_spark
+
+        get_spark().createDataFrame([(self.to_json(),)], ["value"]).coalesce(1).write.mode("overwrite").text(
+            str(path).replace("\\", "/"))
 
     @staticmethod
     def load(path) -> "GaussianNBModel":
-        d = json.loads((Path(path) / "model.json").read_text())
-        return GaussianNBModel(np.array(d["log_prior"]), np.array(d["means"]), np.array(d["var"]), d["featuresCol"])
+        from packet2vec.spark import get_spark
+
+        rows = get_spark().read.text(str(path).replace("\\", "/")).collect()
+        if not rows:
+            raise FileNotFoundError(f"no Gaussian NB model at {path}")
+        return GaussianNBModel.from_json(rows[0]["value"])
