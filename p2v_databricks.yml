@@ -24,8 +24,8 @@ hyper:                        # stream mode needs the same ngram/vocab_size the 
   embedding_size: 128         # Spark MLlib Word2Vec vectorSize
   skip_window: 1              # Word2Vec windowSize (the paper's skip window)
   max_iter: 1                 # Word2Vec passes over the data
-  w2v_partitions: 4           # more = faster but less accurate Word2Vec
-  w2v_sample: 1.0             # fraction of training packets used to fit Word2Vec
+  w2v_partitions: 16     # more workers; slightly less accurate, much faster
+  w2v_sample: 0.05       # fit Word2Vec on 5% of training packets (~350k)
 
 classifiers: [rfc, gnb]       # rfc | gnb | lr | mlp  (Spark MLlib)
 # classifier_params:
