@@ -15,11 +15,12 @@ import stream_portscan
 import train_kmeans 
 import stream_kmeans
 import stream_p2v_classifiers
+import random as rng
 
 def main() -> None:
     ingest.main()
-    train_kmeans.main()
-    stream_kmeans.main()
+    # train_kmeans.main()
+    stream_kmeans.main(table=f"workspace.default.stream_anomalies_{rng.randint(0, 1_000_000_000)}", )
     score_batch.main()
     stream_p2v_classifiers.main()
     # stream_portscan.main()
