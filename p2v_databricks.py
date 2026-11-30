@@ -12,7 +12,8 @@
 # ///
 """Run the packet2vec pipeline on Databricks (serverless or classic) from the Git folder, without a notebook.
 
-Open this file in the Git folder and press Run, or use it as a "Python script" job task with parameters.
+Open this file in the Git folder and press Run: the arguments then come from p2v_databricks.args (edit that file)
+or $P2V_ARGS. As a "Python script" job task, pass them as the task's parameters instead.
 
   p2v_databricks.py run     [--train-files 4] [--test-files 2] [--num-steps 100001] [--model-name unsw_v1]
   p2v_databricks.py stream  [--model-name unsw_v1] [--watch /Volumes/.../incoming] [--evaluate]
@@ -34,12 +35,44 @@ import argparse
 import glob
 import os
 import re
+import shlex
 import shutil
 import sys
 from pathlib import Path
 
 DEFAULT_VOLUME = os.environ.get("IDS_P2V_VOLUME", "/Volumes/workspace/default/cp422-unsw-nb15")
 DATASET = "raw/unsw/UNSW-NB15 dataset"
+ARGS_FILE = "p2v_databricks.args"
+
+
+def script_dir() -> Path:
+    """Folder of this script. `__file__` may be missing when Databricks runs the file in an IPython kernel."""
+    try:
+        return Path(__file__).resolve().parent
+    except NameError:
+        return Path.cwd()
+
+
+def _in_kernel() -> bool:
+    return "ipykernel" in sys.modules or Path(sys.argv[0]).name.endswith("ipykernel_launcher.py")
+
+
+def default_argv() -> list[str]:
+    """Arguments to use when none are given on a real command line.
+
+    Pressing Run in a Databricks Git folder starts the file in an IPython kernel, whose own arguments
+    (-f connection.json) are not ours. In that case, and when no arguments are given at all, the arguments
+    come from $P2V_ARGS, else from p2v_databricks.args next to this script (# starts a comment), else none.
+    """
+    if not _in_kernel() and len(sys.argv) > 1:
+        return sys.argv[1:]
+    if os.environ.get("P2V_ARGS"):
+        return shlex.split(os.environ["P2V_ARGS"])
+    f = script_dir() / ARGS_FILE
+    if f.is_file():
+        lines = [ln.split("#", 1)[0] for ln in f.read_text().splitlines()]
+        return shlex.split(" ".join(lines))
+    return []
 
 
 def log(msg: str) -> None:
@@ -173,6 +206,9 @@ def main(argv=None) -> None:
     ap.add_argument("--sinks", nargs="+", default=["console", "jsonl", "sqlite"])
     ap.add_argument("--window-seconds", type=float, default=10)
     ap.add_argument("--idle-exit", type=float, help="watch: stop after this many idle seconds")
+    if argv is None:
+        argv = default_argv()
+        log(f"arguments: {' '.join(argv) or '(defaults)'}")
     a = ap.parse_args(argv)
 
     vol = Path(a.volume)
@@ -183,7 +219,7 @@ def main(argv=None) -> None:
     os.environ["P2V_JVM_XMX"] = a.xmx
 
     setup_java(Path(a.jar or vol / "p2v" / "parallelpcap.jar"), local)
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    sys.path.insert(0, str(script_dir()))
     from packet2vec.main import main as p2v_main
 
     if a.mode == "run":

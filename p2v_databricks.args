@@ -1,0 +1,8 @@
+# Arguments for p2v_databricks.py when it is started with the Run button in the Databricks Git folder
+# (job tasks pass their parameters instead). Lines are joined; text after # is ignored.
+# Examples:
+#   run --train-files 4 --test-files 2 --num-steps 20001
+#   stream --evaluate
+#   stream --watch /Volumes/workspace/default/cp422-unsw-nb15/p2v/incoming --idle-exit 600
+
+run --train-files 4 --test-files 2 --num-steps 20001
