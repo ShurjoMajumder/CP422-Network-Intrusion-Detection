@@ -135,8 +135,9 @@ def save_bundle(dest, working, cfg: dict, classifiers: list[str] | None = None) 
         raise BundleError(f"embeddings have {emb.shape[0]} rows but the dictionary vocab_size is {vocab}")
 
     tmp = dest.with_name(dest.name + ".tmp")
-    if tmp.exists():
-        shutil.rmtree(tmp)
+    from packet2vec.common import remove_path
+
+    remove_path(tmp)
     tmp.mkdir(parents=True)
     shutil.copyfile(dict_file, tmp / "dictionary.bin")
     shutil.copyfile(emb_file, tmp / "embeddings.npy")
@@ -179,13 +180,15 @@ def save_bundle(dest, working, cfg: dict, classifiers: list[str] | None = None) 
         "training_pcaps": train_files,
     }
     (tmp / "manifest.json").write_text(json.dumps(manifest, indent=2))
-    if dest.exists():
-        shutil.rmtree(dest)
+    remove_path(dest)
     try:
         tmp.rename(dest)
     except OSError:  # some mounts (e.g. Databricks /Volumes) may not rename directories
         _copy_dir(tmp, dest)
-        shutil.rmtree(tmp, ignore_errors=True)
+        try:
+            remove_path(tmp)
+        except OSError as e:
+            print(f"[bundle] could not remove {tmp}: {e}", flush=True)
     print(f"[bundle] saved {dest} ({', '.join(names)}; default {default})", flush=True)
     return dest
 

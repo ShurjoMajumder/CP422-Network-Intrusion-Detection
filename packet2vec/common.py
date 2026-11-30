@@ -55,6 +55,45 @@ def copy_tree(src, dest) -> None:
             shutil.copyfile(Path(root) / f, target / f)
 
 
+def _dbutils():
+    try:
+        from databricks.sdk.runtime import dbutils  # available on Databricks compute
+
+        return dbutils
+    except Exception:
+        return None
+
+
+def remove_path(path, missing_ok: bool = True) -> None:
+    """Deletes a file or directory tree.
+
+    Deleting through the /Volumes mount can fail on Databricks (e.g. "[Errno 126] Required key not available" for
+    files an earlier session wrote), so on failure this retries with Databricks' file API (dbutils.fs.rm).
+    """
+    import shutil
+
+    p = Path(path)
+    if not p.exists() and not p.is_symlink():
+        if missing_ok:
+            return
+        raise FileNotFoundError(p)
+    try:
+        if p.is_dir() and not p.is_symlink():
+            shutil.rmtree(p)
+        else:
+            p.unlink()
+        return
+    except OSError as e:
+        dbu = _dbutils()
+        if dbu is None:
+            raise
+        try:
+            dbu.fs.rm(str(p).replace("\\", "/"), True)
+        except Exception as e2:
+            raise OSError(f"cannot delete {p}: {e}; dbutils.fs.rm also failed: {e2}. Delete it in the Catalog "
+                          "Explorer, or use a different model_name / spark_dir.") from e2
+
+
 def ensure_dir(path) -> Path:
     p = Path(path)
     os.makedirs(p, exist_ok=True)
