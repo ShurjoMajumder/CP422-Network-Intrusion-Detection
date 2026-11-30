@@ -108,6 +108,37 @@ def enable_package_import() -> None:
     import packet2vec  # noqa: F401  (fail here, with the path in the message, rather than mid-run)
 
     log(f"packet2vec from {Path(packet2vec.__file__).parent}")
+    check_modules(root)
+
+
+# Every module a run can need, imported up front so a missing file fails in seconds, not after the tokens phase.
+PIPELINE_MODULES = ["packet2vec.parallelpcap", "packet2vec.config", "packet2vec.common", "packet2vec.main",
+                    "packet2vec.pcaps.process", "packet2vec.pcaps.features", "packet2vec.embeddings.helpers",
+                    "packet2vec.embeddings.train", "packet2vec.classifiers.train", "packet2vec.classifiers.test",
+                    "packet2vec.plot.plot", "packet2vec.model_bundle", "packet2vec.stream", "packet2vec.sinks"]
+THIRD_PARTY = ["jpype", "numpy", "sklearn", "h5py", "joblib", "yaml", "matplotlib", "tensorflow"]
+
+
+def check_modules(root: Path) -> None:
+    import importlib
+    import importlib.util
+    import traceback
+
+    missing = [m for m in THIRD_PARTY if importlib.util.find_spec(m) is None]
+    if missing:
+        sys.exit(f"missing Python packages: {', '.join(missing)}. Add them to the serverless environment "
+                 "(Environment panel -> Dependencies) and run again.")
+    for name in PIPELINE_MODULES:
+        try:
+            importlib.import_module(name)
+        except Exception:
+            traceback.print_exc()
+            pkg = root / "packet2vec"
+            listing = "\n".join(f"  {p.relative_to(root)}" for p in sorted(pkg.rglob("*"))
+                                if "__pycache__" not in p.parts)
+            sys.exit(f"could not import {name}. Python sees these files under {pkg}:\n{listing}\n"
+                     "If files are missing, pull the latest code into the Git folder.")
+    log(f"checked {len(PIPELINE_MODULES)} pipeline modules and {len(THIRD_PARTY)} packages")
 
 
 def _merge(base: dict, override: dict) -> dict:
