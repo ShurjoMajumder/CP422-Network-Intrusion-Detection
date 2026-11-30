@@ -1,13 +1,15 @@
 """Pre-trained model bundles: one folder with everything inference needs, so `stream` can start without training.
 
 models/<name>/
-  manifest.json      settings, thresholds, versions, training files
-  dictionary.bin     n-gram dictionary (Java format)
-  embeddings.npy     [vocab_size, embedding_size] float32, normalised
-  <clf>.joblib       one per classifier (rfc, gnb)
-  <clf>_metrics.json test report per classifier (if the test phase ran)
+  manifest.json           settings, thresholds, versions, training files
+  dictionary.bin          n-gram dictionary (Java format)
+  embeddings.npy          [vocab_size, embedding_size] float32 Word2Vec vectors by dictionary id (Java featurizer)
+  word2vec/               Spark Word2VecModel
+  classifiers/<clf>/      Spark classification model per classifier (rfc, gnb, lr, mlp)
+  <clf>_metrics.json      test report per classifier (if the test phase ran)
 
-Loading needs numpy, scikit-learn, the jar and a JDK; TensorFlow is not imported.
+Loading needs a SparkSession for the classifier. On Databricks serverless the bundle must be on a /Volumes path so
+Spark can read it.
 """
 from __future__ import annotations
 
@@ -22,12 +24,11 @@ import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 
-import joblib
 import numpy as np
 
 from packet2vec import parallelpcap as pp
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
 # NgramOperator.OFFSET in the Java library: n-grams start 38 bytes into an Ethernet frame, i.e. 24 bytes after the
 # link-layer header for any supported link type (40 for Linux cooked captures such as UNSW-NB15's).
 NGRAM_OFFSET = 38
@@ -91,9 +92,9 @@ def _sha256(path: Path) -> str:
 
 
 def _versions() -> dict:
-    import sklearn
+    import pyspark
 
-    v = {"python": platform.python_version(), "numpy": np.__version__, "scikit-learn": sklearn.__version__}
+    v = {"python": platform.python_version(), "numpy": np.__version__, "pyspark": pyspark.__version__}
     jar = pp.jar_path()
     if jar.exists():
         v["parallelpcap_jar_sha256"] = _sha256(jar)
@@ -104,8 +105,19 @@ def bundle_exists(path) -> bool:
     return (Path(path) / "manifest.json").is_file()
 
 
+def _copy_dir(src: Path, dest: Path) -> None:
+    from packet2vec.common import copy_tree
+
+    if not src.is_dir():
+        raise BundleError(f"{src} not found; run the full pipeline (or `run`) before saving a bundle")
+    copy_tree(src, dest)
+
+
 def save_bundle(dest, working, cfg: dict, classifiers: list[str] | None = None) -> Path:
-    """Copies the trained artefacts from `working` into a new bundle at `dest` (replacing an existing one)."""
+    """Copies the trained artefacts (Java dictionary, Spark models) into a new bundle at `dest`, replacing any."""
+    from packet2vec.classifiers.train import model_path
+    from packet2vec.embeddings.train import model_path as w2v_path
+
     working = Path(working)
     dest = Path(dest)
     dict_file = working / "dict" / "dictionary.bin"
@@ -113,9 +125,9 @@ def save_bundle(dest, working, cfg: dict, classifiers: list[str] | None = None) 
     for f in (dict_file, emb_file):
         if not f.exists():
             raise BundleError(f"{f} not found; run the full pipeline (or `run`) before saving a bundle")
-    names = [c for c in (classifiers or cfg["classifiers"]) if (working / "classifiers" / f"{c}.joblib").exists()]
+    names = [c for c in (classifiers or cfg["classifiers"]) if Path(model_path(cfg, c)).is_dir()]
     if not names:
-        raise BundleError(f"no trained classifiers in {working / 'classifiers'}")
+        raise BundleError(f"no trained classifiers under {model_path(cfg, '')}")
 
     ngram, vocab = read_dictionary_header(dict_file)
     emb = np.load(emb_file, mmap_mode="r")
@@ -126,19 +138,22 @@ def save_bundle(dest, working, cfg: dict, classifiers: list[str] | None = None) 
     if tmp.exists():
         shutil.rmtree(tmp)
     tmp.mkdir(parents=True)
-    shutil.copy2(dict_file, tmp / "dictionary.bin")
-    shutil.copy2(emb_file, tmp / "embeddings.npy")
+    shutil.copyfile(dict_file, tmp / "dictionary.bin")
+    shutil.copyfile(emb_file, tmp / "embeddings.npy")
+    _copy_dir(Path(w2v_path(cfg)), tmp / "word2vec")
     clf_info = {}
     for c in names:
-        shutil.copy2(working / "classifiers" / f"{c}.joblib", tmp / f"{c}.joblib")
-        info = {"file": f"{c}.joblib"}
+        _copy_dir(Path(model_path(cfg, c)), tmp / "classifiers" / c)
+        info = {"path": f"classifiers/{c}"}
         m = working / f"{c}_metrics.json"
         if m.exists():
-            shutil.copy2(m, tmp / f"{c}_metrics.json")
+            shutil.copyfile(m, tmp / f"{c}_metrics.json")
             metrics = json.loads(m.read_text())
             o = metrics.get("overall_at_0.5", {})
-            info.update(best_f1_threshold=metrics.get("best_f1_threshold"), best_f1=metrics.get("best_f1"),
-                        roc_auc=o.get("roc_auc"), pr_auc=o.get("pr_auc"))
+            info.update(type=metrics.get("model_type"), best_f1_threshold=metrics.get("best_f1_threshold"),
+                        best_f1=metrics.get("best_f1"), roc_auc=o.get("roc_auc"), pr_auc=o.get("pr_auc"))
+        if not info.get("type"):
+            raise BundleError(f"{m} is missing; run the classifiers phase so the model type and threshold are known")
         clf_info[c] = info
 
     emb_meta_file = working / "embeddings_model" / "embeddings_meta.json"
@@ -157,7 +172,7 @@ def save_bundle(dest, working, cfg: dict, classifiers: list[str] | None = None) 
         "ngram_offset": NGRAM_OFFSET,
         "vocab_size": vocab,
         "embedding_size": int(emb.shape[1]),
-        "word2vec": {k: v for k, v in emb_meta.items() if k not in ("vocab_size", "trained_on")},
+        "word2vec": {k: v for k, v in emb_meta.items() if k != "vocab_size"},
         "labels": {"kind": cfg["labels"].get("kind")},
         "classifiers": clf_info,
         "default_classifier": default,
@@ -166,7 +181,11 @@ def save_bundle(dest, working, cfg: dict, classifiers: list[str] | None = None) 
     (tmp / "manifest.json").write_text(json.dumps(manifest, indent=2))
     if dest.exists():
         shutil.rmtree(dest)
-    tmp.rename(dest)
+    try:
+        tmp.rename(dest)
+    except OSError:  # some mounts (e.g. Databricks /Volumes) may not rename directories
+        _copy_dir(tmp, dest)
+        shutil.rmtree(tmp, ignore_errors=True)
     print(f"[bundle] saved {dest} ({', '.join(names)}; default {default})", flush=True)
     return dest
 
@@ -198,7 +217,8 @@ def check_compatible(manifest: dict, cfg: dict | None) -> list[str]:
     """Reasons the bundle does not match the config (empty if it does)."""
     problems = []
     if manifest.get("format_version") != FORMAT_VERSION:
-        problems.append(f"bundle format {manifest.get('format_version')} != supported {FORMAT_VERSION}")
+        problems.append(f"bundle format {manifest.get('format_version')} != supported {FORMAT_VERSION} "
+                        "(bundles from the TensorFlow/scikit-learn version must be retrained)")
     if manifest.get("ngram_offset") != NGRAM_OFFSET:
         problems.append(f"bundle n-gram offset {manifest.get('ngram_offset')} != {NGRAM_OFFSET}")
     if cfg is not None:
@@ -210,7 +230,9 @@ def check_compatible(manifest: dict, cfg: dict | None) -> list[str]:
     return problems
 
 
-def load_bundle(path, cfg: dict | None = None, classifier: str | None = None, threshold=None) -> Bundle:
+def load_bundle(path, cfg: dict | None = None, classifier: str | None = None, threshold=None,
+                load_model: bool = True) -> Bundle:
+    """Validates and loads a bundle. With load_model=False the Spark classifier is not loaded (no Spark needed)."""
     path = Path(path)
     if not bundle_exists(path):
         raise BundleError(f"no model bundle at {path} (missing manifest.json)")
@@ -230,14 +252,17 @@ def load_bundle(path, cfg: dict | None = None, classifier: str | None = None, th
     name = classifier or (cfg or {}).get("model", {}).get("classifier") or manifest["default_classifier"]
     if name not in manifest["classifiers"]:
         raise BundleError(f"classifier {name!r} is not in bundle {path} (has {list(manifest['classifiers'])})")
+    info = manifest["classifiers"][name]
+    clf = None
+    if load_model:
+        import pyspark
 
-    import sklearn
+        from packet2vec.classifiers.train import load_model as load_spark_model
 
-    built = manifest.get("versions", {}).get("scikit-learn")
-    if built and built != sklearn.__version__:
-        warnings.warn(f"bundle was saved with scikit-learn {built}, running {sklearn.__version__}; "
-                      "joblib models are not guaranteed to load across versions")
-    clf = joblib.load(path / manifest["classifiers"][name]["file"])
+        built = manifest.get("versions", {}).get("pyspark", "")
+        if built.split(".")[:1] != pyspark.__version__.split(".")[:1]:
+            warnings.warn(f"bundle was saved with pyspark {built}, running {pyspark.__version__}")
+        clf = load_spark_model(str(path / info["path"]).replace("\\", "/"), info["type"])
     metrics_file = path / f"{name}_metrics.json"
     metrics = json.loads(metrics_file.read_text()) if metrics_file.exists() else {}
     if threshold is None:

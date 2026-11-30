@@ -71,6 +71,36 @@ public final class Packet2Vec {
         return y;
     }
 
+    /**
+     * Attack category per packet as an index into {@code names}, which this call extends; index 0 is always "Normal".
+     * Cheaper to hand to Python than one string per packet.
+     */
+    public int[] attackCodes(String infoPath, java.util.List<String> names) throws IOException {
+        if (names.isEmpty()) {
+            names.add("Normal");
+        }
+        List<PacketInfo> info = TokenFiles.readInfo(Paths.get(infoPath));
+        java.util.Map<String, Integer> index = new java.util.HashMap<>();
+        for (int i = 0; i < names.size(); i++) {
+            index.put(names.get(i), i);
+        }
+        int[] out = new int[info.size()];
+        for (int i = 0; i < out.length; i++) {
+            PacketInfo p = info.get(i);
+            if (labeler.label(p) == 1) {
+                String c = labeler.category(p);
+                Integer code = index.get(c);
+                if (code == null) {
+                    code = names.size();
+                    names.add(c);
+                    index.put(c, code);
+                }
+                out[i] = code;
+            }
+        }
+        return out;
+    }
+
     /** Attack category per packet ("Normal" when benign). */
     public String[] attacks(String infoPath) throws IOException {
         List<PacketInfo> info = TokenFiles.readInfo(Paths.get(infoPath));

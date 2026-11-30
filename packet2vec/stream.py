@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 
 from packet2vec import parallelpcap as pp
-from packet2vec.classifiers.test import scores
+from packet2vec.classifiers.test import SparkScorer
 from packet2vec.common import natural_keys
 from packet2vec.model_bundle import Bundle
 
@@ -136,6 +136,7 @@ def run(bundle: Bundle, stream_cfg: dict, sinks: list, *, stdin: bool = False, w
     if sum(bool(x) for x in (stdin, watch, replay)) != 1:
         raise ValueError("choose exactly one of --stdin, --watch DIR, --replay PATTERN")
     sf = pp.StreamFeaturizer(str(bundle.dict_path), bundle.embeddings, bundle.ngram)
+    scores = SparkScorer(bundle.classifier)
     if labels:
         sf.set_labeler(labels)
     agg = FlowAggregator(stream_cfg["window_seconds"], bundle.name)
@@ -177,7 +178,7 @@ def run(bundle: Bundle, stream_cfg: dict, sinks: list, *, stdin: bool = False, w
                     if delay > 0:
                         time.sleep(delay)
                 t0 = time.perf_counter()
-                s = scores(bundle.classifier, b.features)
+                s = scores(b.features)
                 flagged = s >= bundle.threshold
                 agg.add(b, flagged, s)
                 stats.update(b, flagged, time.perf_counter() - t0)

@@ -9,25 +9,28 @@ labels:
   kind: unsw                      # unsw | darpa | none
   path: p2v_work/labels           # UNSW-NB15_1..4.csv and/or UNSW-NB15_GT.csv (file, dir, or comma list)
 
-embeddings: null                  # set to a previous working dir to continue its embeddings_model
-
 options:
   threads: 10
   debug: false
 
-hyper:                            # paper / original defaults
-  ngram: 2
-  vocab_size: 50000
-  embedding_size: 128
-  batch_size: 128
-  skip_window: 1
-  num_skips: 2
-  num_negative: 64
-  num_steps: 100001               # word2vec steps per intVector file (lower it for quick runs)
-  learning_rate: 1.0
+# spark_dir: p2v_work/output/spark   # Parquet tables + Spark models (default <working>/spark)
 
-classifiers: [rfc, gnb]
-rfc_estimators: 10                # trees added per training file that contains attacks
+hyper:
+  ngram: 2                        # paper / original
+  vocab_size: 50000               # paper / original
+  embedding_size: 128             # Spark MLlib Word2Vec vectorSize (paper: 128)
+  skip_window: 1                  # Word2Vec windowSize (paper: skip window 1)
+  min_count: 1
+  max_iter: 1
+  step_size: 0.025
+  w2v_partitions: 1
+  w2v_sample: 1.0                 # fraction of training packets used to fit Word2Vec
+  seed: 42
+
+classifiers: [rfc, gnb]           # rfc | gnb | lr | mlp (Spark MLlib)
+classifier_params:
+  rfc: {numTrees: 50, maxDepth: 10}
+class_weight: none                # none | balanced
 
 model:
   path: models/packet2vec         # bundle loaded by `stream`

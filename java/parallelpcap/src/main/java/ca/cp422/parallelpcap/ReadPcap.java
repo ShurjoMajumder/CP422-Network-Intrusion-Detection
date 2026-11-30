@@ -91,20 +91,51 @@ public final class ReadPcap {
     }
 
     private void translateFile(Path f) throws IOException {
+        translateFile(f, false);
+    }
+
+    /** Writes the token files (and, with {@code withInfo}, the packet-info file) for one pcap. */
+    private void translateFile(Path f, boolean withInfo) throws IOException {
         String s = stem(f);
         try (PcapReader r = PcapReader.open(f);
              TokenFiles.TokenWriter w = new TokenFiles.TokenWriter(
                      outputDir.resolve("intVector").resolve(intVectorPrefix + s + ".bin"),
-                     outputDir.resolve("intVectorVector").resolve(intVectorVectorPrefix + s + ".bin"))) {
+                     outputDir.resolve("intVectorVector").resolve(intVectorVectorPrefix + s + ".bin"),
+                     outputDir.resolve("lengths").resolve("lengths_" + s + ".bin"));
+             TokenFiles.InfoWriter info = withInfo
+                     ? new TokenFiles.InfoWriter(outputDir.resolve("pcaps").resolve(s + ".bin")) : null) {
             List<Packet> chunk;
             while (!(chunk = r.nextChunk(CHUNK)).isEmpty()) {
                 int[][] ids = dictionary.translateAll(ngramAll(chunk, ngrams));
                 for (int[] p : ids) {
                     w.write(p);
                 }
+                if (info != null) {
+                    for (Packet p : chunk) {
+                        info.write(PacketInfo.of(p));
+                    }
+                }
             }
         }
         log("translated %s", f.getFileName());
+    }
+
+    /**
+     * Translates every pcap in {@code inputDir} with an existing dictionary (for the test set): writes pcaps/,
+     * intVector/, intVectorVector/ and lengths/ under {@code outputDir}, with the dictionary's n-gram sizes.
+     */
+    public static void translateDirectory(String dictPath, String inputDir, String outputDir, boolean debug)
+            throws IOException {
+        CountDictionary dict = CountDictionary.load(Paths.get(dictPath));
+        ReadPcap rp = new ReadPcap(inputDir, dict.getNgrams(), dict.getVocabSize(), outputDir, debug);
+        rp.dictionary = dict;
+        List<Path> files = listPcaps(rp.inputDir);
+        if (files.isEmpty()) {
+            throw new IOException("no pcap files found in " + inputDir);
+        }
+        for (Path f : files) {
+            rp.translateFile(f, true);
+        }
     }
 
     /** Parallel n-gramming of a chunk of packets (port of applyNgramOperator). */

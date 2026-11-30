@@ -1,9 +1,7 @@
 # /// script
 # dependencies = [
 #   "jpype1>=1.5",
-#   "tensorflow>=2.16",
 #   "scikit-learn>=1.5",
-#   "h5py>=3.11",
 #   "joblib>=1.4",
 #   "pyyaml>=6.0",
 # ]
@@ -18,10 +16,12 @@ can be moved with the P2V_CONFIG environment variable.
 What it does:
   1. Finds the JVM (JAVA_HOME, /usr/lib/jvm, or `java` on the PATH) and the jar (default <volume>/p2v/parallelpcap.jar).
   2. Copies a subset of pcaps (even files to train, odd files to test, as in the paper) and the UNSW-NB15 ground
-     truth from the Volume to local disk. h5py, numpy memory-maps and SQLite need local disk, not /Volumes.
+     truth from the Volume to local disk, where the Java tokenizer and numpy memory-maps work best.
   3. Runs the requested mode: run (train + test + save bundle), stream (classify with a saved bundle), or export.
-  4. Copies the model bundle, reports and alerts back to <volume>/p2v/, because local disk is wiped when the
-     compute stops.
+     Java tokenizes on local disk; the packet tables and Spark MLlib models (Word2Vec, classifiers) live under
+     spark_dir on the Volume, because serverless Spark cannot read the driver's local disk. The bundle is saved
+     straight to <volume>/p2v/models/<model_name>.
+  4. Copies the reports and alerts back to <volume>/p2v/, because local disk is wiped when the compute stops.
 """
 from __future__ import annotations
 
@@ -46,6 +46,7 @@ DEFAULTS: dict = {
     "labels_dir": None,                 # default <volume>/raw/unsw/UNSW-NB15 dataset/CSV Files
     "jar": None,                        # default <volume>/p2v/parallelpcap.jar
     "out": None,                        # default <volume>/p2v
+    "spark_dir": None,                  # Parquet tables + Spark models; default <out>/spark/<model_name>
     "local": "/tmp/p2v_work",
     "jvm_heap": "4g",
     "threads": None,                    # default: all cores
@@ -54,9 +55,11 @@ DEFAULTS: dict = {
     "model_name": "unsw_v1",
     "debug": False,
     # Passed through to the packet2vec pipeline (same keys as packet2vec/packet2vec_config.yml).
-    "hyper": {"ngram": 2, "vocab_size": 50000, "num_steps": 20001},
+    "hyper": {"ngram": 2, "vocab_size": 50000, "embedding_size": 128, "skip_window": 1, "max_iter": 1,
+              "w2v_partitions": 4, "w2v_sample": 1.0},
     "classifiers": ["rfc", "gnb"],
-    "rfc_estimators": 10,
+    "classifier_params": {},            # e.g. {rfc: {numTrees: 100, maxDepth: 12}}
+    "class_weight": "none",             # none | balanced
     "model": {"classifier": "rfc", "threshold": "best_f1"},
     "stream": {
         "source": "replay",             # replay (staged test pcaps, or replay_dir) | watch
@@ -113,10 +116,11 @@ def enable_package_import() -> None:
 
 # Every module a run can need, imported up front so a missing file fails in seconds, not after the tokens phase.
 PIPELINE_MODULES = ["packet2vec.parallelpcap", "packet2vec.config", "packet2vec.common", "packet2vec.main",
-                    "packet2vec.pcaps.process", "packet2vec.pcaps.features", "packet2vec.embeddings.helpers",
-                    "packet2vec.embeddings.train", "packet2vec.classifiers.train", "packet2vec.classifiers.test",
-                    "packet2vec.plot.plot", "packet2vec.model_bundle", "packet2vec.stream", "packet2vec.sinks"]
-THIRD_PARTY = ["jpype", "numpy", "sklearn", "h5py", "joblib", "yaml", "matplotlib", "tensorflow"]
+                    "packet2vec.spark", "packet2vec.pcaps.process", "packet2vec.pcaps.packets",
+                    "packet2vec.pcaps.features", "packet2vec.embeddings.train", "packet2vec.classifiers.train",
+                    "packet2vec.classifiers.test", "packet2vec.plot.plot", "packet2vec.model_bundle",
+                    "packet2vec.stream", "packet2vec.sinks"]
+THIRD_PARTY = ["jpype", "numpy", "pandas", "pyarrow", "pyspark", "sklearn", "joblib", "yaml", "matplotlib"]
 
 
 def check_modules(root: Path) -> None:
@@ -171,6 +175,7 @@ def load_settings() -> dict:
     s["labels_dir"] = Path(s["labels_dir"] or vol / DATASET / "CSV Files")
     s["jar"] = Path(s["jar"] or vol / "p2v" / "parallelpcap.jar")
     s["out"] = Path(s["out"] or vol / "p2v")
+    s["spark_dir"] = Path(s["spark_dir"] or s["out"] / "spark" / s["model_name"])
     s["local"] = Path(s["local"])
     s["threads"] = int(s["threads"] or os.cpu_count() or 1)
     return s
@@ -195,7 +200,7 @@ def setup_java(jar: Path, local: Path, heap: str) -> None:
                  f"upload java/parallelpcap/target/parallelpcap.jar there (or set `jar:` in {SETTINGS_FILE}).")
     local.mkdir(parents=True, exist_ok=True)
     local_jar = local / "parallelpcap.jar"
-    shutil.copy2(jar, local_jar)
+    shutil.copyfile(jar, local_jar)
     os.environ["PARALLELPCAP_JAR"] = str(local_jar)
     os.environ["P2V_JVM_XMX"] = str(heap)
 
@@ -251,40 +256,38 @@ def pipeline_config(s: dict) -> dict:
     from packet2vec import config as p2v_config
 
     local = s["local"]
-    bundle = str(local / "models" / s["model_name"])
+    bundle = str(s["out"] / "models" / s["model_name"])
     stream = {k: v for k, v in s["stream"].items() if k not in STREAM_RUNNER_KEYS}
     stream.update(jsonl_path=str(local / "alerts" / "alerts.jsonl"),
                   sqlite_path=str(local / "alerts" / "ids_triage.db"))
     cfg = {
         "working": str(local / "output"),
+        "spark_dir": str(s["spark_dir"]),
         "train_data": str(local / "pcaps_train"),
         "test_data": str(local / "pcaps_test"),
         "labels": {"kind": "unsw", "path": str(local / "labels")},
         "options": {"threads": s["threads"], "debug": bool(s["debug"])},
         "hyper": s["hyper"],
         "classifiers": s["classifiers"],
-        "rfc_estimators": s["rfc_estimators"],
+        "class_weight": s["class_weight"],
         "model": {**s["model"], "path": bundle, "save_to": bundle, "startup": "load"},
         "stream": stream,
     }
     path = local / "p2v_config.yml"
     path.write_text(yaml.safe_dump(cfg, sort_keys=False))
-    return p2v_config.load(str(path))
+    loaded = p2v_config.load(str(path))
+    for name, params in (s["classifier_params"] or {}).items():  # merge per classifier over the pipeline defaults
+        loaded["classifier_params"][name] = {**loaded["classifier_params"].get(name, {}), **(params or {})}
+    return loaded
 
 
 def publish(local: Path, out: Path, model_name: str) -> None:
-    bundle = local / "models" / model_name
-    if bundle.is_dir():
-        dest = out / "models" / model_name
-        if dest.exists():
-            shutil.rmtree(dest)
-        shutil.copytree(bundle, dest)
-        log(f"model bundle -> {dest}")
+    log(f"model bundle -> {out / 'models' / model_name}")
     reports = out / "reports" / model_name
     reports.mkdir(parents=True, exist_ok=True)
     work = local / "output"
     for f in list(work.glob("*_test_report.txt")) + list(work.glob("*_metrics.json")) + list(work.glob("plots/*.png")):
-        shutil.copy2(f, reports / f.name)
+        shutil.copyfile(f, reports / f.name)  # copyfile: Volumes may not accept copied file metadata
     for f in sorted(reports.glob("*_test_report.txt")):
         print(f.read_text(), flush=True)
     log(f"reports -> {reports}")
@@ -295,16 +298,12 @@ def do_stream(s: dict, cfg: dict) -> None:
     from packet2vec import stream as st
     from packet2vec.sinks import make_sinks
 
-    src = s["out"] / "models" / s["model_name"]
+    src = Path(cfg["model"]["path"])
     if not src.is_dir():
         sys.exit(f"no model bundle at {src}; run with `mode: run` first")
-    dest = Path(cfg["model"]["path"])
-    if dest.exists():
-        shutil.rmtree(dest)
-    shutil.copytree(src, dest)
     (s["local"] / "alerts").mkdir(parents=True, exist_ok=True)
     try:
-        bundle = mb.load_bundle(dest, cfg)
+        bundle = mb.load_bundle(src, cfg)
     except mb.BundleError as e:
         sys.exit(f"{e}\nThe `hyper` settings in {SETTINGS_FILE} must match the ones the model was trained with.")
 
@@ -324,7 +323,7 @@ def do_stream(s: dict, cfg: dict) -> None:
         alerts = s["out"] / "alerts" / s["model_name"]
         alerts.mkdir(parents=True, exist_ok=True)
         for f in (s["local"] / "alerts").glob("*"):
-            shutil.copy2(f, alerts / f.name)
+            shutil.copyfile(f, alerts / f.name)
         log(f"alerts -> {alerts}")
 
 

@@ -1,10 +1,10 @@
 """packet2vec command line (port of the original main.py, plus `export` and `stream`).
 
   python -m packet2vec run          -c CONFIG [--save-model DIR]   tokens -> embeddings -> features -> classifiers
-  python -m packet2vec tokens       -c CONFIG                      Alg. 1-2: dictionary + integer files (Java)
-  python -m packet2vec embeddings   -c CONFIG                      Alg. 3: word2vec (TensorFlow)
-  python -m packet2vec features     -c CONFIG                      Alg. 4: feature + label files
-  python -m packet2vec classifiers  -c CONFIG [--save-model DIR]   Alg. 5 + test report
+  python -m packet2vec tokens       -c CONFIG                      Alg. 1-2: dictionary + token ids (Java) -> Parquet
+  python -m packet2vec embeddings   -c CONFIG                      Alg. 3: Spark MLlib Word2Vec
+  python -m packet2vec features     -c CONFIG                      Alg. 4: mean embedding per packet (Spark)
+  python -m packet2vec classifiers  -c CONFIG [--save-model DIR]   Alg. 5: MLlib classifiers + test report
   python -m packet2vec export       -c CONFIG [--model DIR]        bundle an existing working dir, no retraining
   python -m packet2vec stream       -c CONFIG (--stdin | --watch DIR | --replay PATTERN) [--model DIR]
                                     [--startup load|train|auto] [--evaluate] [--realtime] [--sinks console,sqlite]
@@ -22,48 +22,34 @@ MODES = ["run", "tokens", "embeddings", "features", "classifiers", "export", "st
 
 
 def tokens(cfg: dict) -> None:
-    from packet2vec.pcaps import process as pp
+    from packet2vec.pcaps import process
 
-    h = cfg["hyper"]
-    pp.main(cfg["train_data"], cfg["working"], num_threads=cfg["options"]["threads"], ngram=h["ngram"],
-            vocab_size=h["vocab_size"], debug=cfg["options"]["debug"])
+    process.main(cfg)
 
 
 def embeddings(cfg: dict) -> None:
     from packet2vec.embeddings import train as te
 
-    h = cfg["hyper"]
-    if cfg.get("embeddings"):
-        te.update(cfg["working"], cfg["embeddings"], cfg["working"], h["vocab_size"], h)
-    else:
-        te.create(cfg["working"], cfg["working"], h["vocab_size"], h)
+    te.create(cfg)
 
 
 def features(cfg: dict) -> None:
     from packet2vec.pcaps import features as pf
 
-    pf.finalize_feature_vectors(cfg["working"], cfg["working"], cfg["labels"], cfg["options"]["threads"],
-                                cfg["options"]["debug"])
+    pf.finalize_feature_vectors(cfg)
 
 
 def classifiers(cfg: dict) -> None:
     from packet2vec.classifiers import test as ct
     from packet2vec.classifiers import train as tr
 
-    w = cfg["working"]
-    threads = cfg["options"]["threads"]
     for name in cfg["classifiers"]:
-        if name not in tr.TRAINERS:
-            raise SystemExit(f"unknown classifier {name!r} (use rfc, gnb)")
+        if name not in tr.NAMES:
+            raise SystemExit(f"unknown classifier {name!r} (use {', '.join(tr.NAMES)})")
         with timer(f"train {name}"):
-            if name == "rfc":
-                path = tr.randomForestClassifier(w, w, cfg["rfc_estimators"], n_jobs=threads,
-                                                 seed=cfg["hyper"].get("seed", 42))
-            else:
-                path = tr.naiveBayesClassifier(w, w)
+            model = tr.train(cfg, name)
         with timer(f"test {name}"):
-            ct.test_classifier(w, w, cfg["test_data"], path, cfg["labels"], cfg["hyper"]["ngram"], threads, name,
-                               cfg["options"]["debug"])
+            ct.test_classifier(cfg, model, name)
 
 
 def train_all(cfg: dict) -> None:
@@ -90,7 +76,7 @@ def stream(cfg: dict, args) -> None:
         raise SystemExit(f"startup must be load, train or auto, not {startup!r}")
     if startup == "auto":
         try:
-            mb.load_bundle(path, cfg, args.classifier, args.threshold)
+            mb.load_bundle(path, cfg, args.classifier, args.threshold, load_model=False)
             print(f"[startup] using pre-trained model {path}", flush=True)
         except mb.BundleError as e:
             print(f"[startup] {e}; training a new model", flush=True)
@@ -128,7 +114,6 @@ def parse_args(argv=None):
     ap.add_argument("--sinks", help="comma list of console,jsonl,sqlite (default: stream.sinks)")
     ap.add_argument("--idle-exit", type=float, help="watch: stop after this many seconds without new files")
     ap.add_argument("--threads", type=int, help="override options.threads")
-    ap.add_argument("--num-steps", type=int, help="override hyper.num_steps")
     return ap.parse_args(argv)
 
 
@@ -137,8 +122,6 @@ def main(argv=None) -> None:
     cfg = cfgmod.load(args.config)
     if args.threads:
         cfg["options"]["threads"] = args.threads
-    if args.num_steps:
-        cfg["hyper"]["num_steps"] = args.num_steps
     save_to = args.save_model or cfg["model"].get("save_to")
 
     with timer(args.mode):

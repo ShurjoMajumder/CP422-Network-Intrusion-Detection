@@ -125,6 +125,33 @@ class PipelineTest {
             assertTrue(Float.isFinite(v));
         }
 
+        // lengths file: one int32 per packet, summing to the intVector token count
+        ByteBuffer lb = ByteBuffer.wrap(Files.readAllBytes(out.resolve("lengths/lengths_1.bin")))
+                .order(ByteOrder.LITTLE_ENDIAN);
+        assertEquals(n, lb.remaining() / 4);
+        long total = 0;
+        while (lb.hasRemaining()) {
+            total += lb.getInt();
+        }
+        assertEquals(flat.length / 8, total);
+
+        // attack codes: 0 = Normal, the rest index into the names list
+        java.util.List<String> names = new java.util.ArrayList<>();
+        int[] codes = p2v.attackCodes(out.resolve("pcaps/1.bin").toString(), names);
+        assertEquals(java.util.List.of("Normal", "Exploits"), names);
+        for (int i = 0; i < n; i++) {
+            assertEquals(y[i], codes[i] == 0 ? 0 : 1);
+        }
+
+        // test-set translation with the training dictionary matches the training-side files for the same pcaps
+        Path test = tmp.resolve("test");
+        ReadPcap.translateDirectory(out.resolve("dict/dictionary.bin").toString(), tmp.resolve("pcaps").toString(),
+                test.toString(), false);
+        for (String f : new String[] {"intVector/intVector_1.bin", "lengths/lengths_2.bin", "pcaps/1.bin",
+                "intVectorVector/intVectorVector_2.bin"}) {
+            assertArrayEquals(Files.readAllBytes(out.resolve(f)), Files.readAllBytes(test.resolve(f)), f);
+        }
+
         // The test phase on the raw pcap gives the same features and labels as the training-side path
         TestPcap tp = new TestPcap(out.resolve("dict/dictionary.bin").toString(), emb, 100, dim, new int[] {2},
                 labels, "unsw", false);

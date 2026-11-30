@@ -15,12 +15,21 @@ train_files: 4                # even-numbered pcaps train, odd-numbered test (as
 test_files: 2
 model_name: unsw_v1
 
-hyper:                        # stream mode needs the same values the model was trained with
+# spark_dir: /Volumes/workspace/default/cp422-unsw-nb15/p2v/spark/unsw_v1   # Parquet + Spark models (must be a Volume)
+
+hyper:                        # stream mode needs the same ngram/vocab_size the model was trained with
   ngram: 2
   vocab_size: 50000
-  num_steps: 20001            # word2vec steps per training file; the paper used 100001
+  embedding_size: 128         # Spark MLlib Word2Vec vectorSize
+  skip_window: 1              # Word2Vec windowSize (the paper's skip window)
+  max_iter: 1                 # Word2Vec passes over the data
+  w2v_partitions: 4           # more = faster but less accurate Word2Vec
+  w2v_sample: 1.0             # fraction of training packets used to fit Word2Vec
 
-classifiers: [rfc, gnb]
+classifiers: [rfc, gnb]       # rfc | gnb | lr | mlp  (Spark MLlib)
+# classifier_params:
+#   rfc: {numTrees: 50, maxDepth: 10}
+# class_weight: balanced      # weight packets inversely to class frequency
 
 model:
   classifier: rfc             # used by stream mode

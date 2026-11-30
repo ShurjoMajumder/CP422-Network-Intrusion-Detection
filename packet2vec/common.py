@@ -42,6 +42,19 @@ def sorted_files(directory, prefix: str = "", suffix: str = "") -> list[Path]:
     return sorted(files, key=lambda p: natural_keys(p.name))
 
 
+def copy_tree(src, dest) -> None:
+    """Copies a directory tree file by file, without file metadata (permissions, times), which Databricks
+    /Volumes paths may not support (shutil.copytree / copy2 copy metadata and can fail there)."""
+    import shutil
+
+    src, dest = Path(src), Path(dest)
+    for root, _, files in os.walk(src):
+        target = dest / Path(root).relative_to(src)
+        target.mkdir(parents=True, exist_ok=True)
+        for f in files:
+            shutil.copyfile(Path(root) / f, target / f)
+
+
 def ensure_dir(path) -> Path:
     p = Path(path)
     os.makedirs(p, exist_ok=True)

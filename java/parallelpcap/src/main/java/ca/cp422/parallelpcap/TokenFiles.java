@@ -14,6 +14,8 @@ import java.util.List;
  *   <li>{@code intVector_<stem>.bin}: flat little-endian int64 token ids, all packets concatenated (same layout the
  *       original wrote with size_t, so the embeddings code reads it unchanged).</li>
  *   <li>{@code intVectorVector_<stem>.bin}: "P2VV", int version, int numPackets, then per packet int len + len ints.</li>
+ *   <li>{@code lengths_<stem>.bin} under {@code lengths/}: one little-endian int32 per packet, its number of tokens,
+ *       with no header. Together with intVector this gives every packet's tokens without parsing intVectorVector.</li>
  *   <li>{@code <stem>.bin} under {@code pcaps/}: "P2VI", int version, int numPackets, then per packet
  *       long tsSec, int tsUsec, int srcIp, int dstIp, int srcPort, int dstPort, int proto (32 bytes). Replaces the
  *       original's archive of the whole pcap; it holds only what labelling needs.</li>
@@ -31,9 +33,15 @@ public final class TokenFiles {
     public static final class TokenWriter implements Closeable {
         private final BinWriter flat;
         private final BinWriter perPacket;
+        private final BinWriter lengths;
         private int packets;
 
         public TokenWriter(Path flatPath, Path perPacketPath) throws IOException {
+            this(flatPath, perPacketPath, null);
+        }
+
+        public TokenWriter(Path flatPath, Path perPacketPath, Path lengthsPath) throws IOException {
+            lengths = lengthsPath == null ? null : new BinWriter(lengthsPath);
             flat = new BinWriter(flatPath);
             perPacket = new BinWriter(perPacketPath);
             perPacket.putBytes(VV_MAGIC.getBytes(StandardCharsets.US_ASCII));
@@ -43,6 +51,9 @@ public final class TokenFiles {
 
         public void write(int[] ids) throws IOException {
             perPacket.putInt(ids.length);
+            if (lengths != null) {
+                lengths.putInt(ids.length);
+            }
             for (int id : ids) {
                 flat.putLong(id);
                 perPacket.putInt(id);
@@ -55,6 +66,9 @@ public final class TokenFiles {
             perPacket.patchInt(8, packets);
             perPacket.close();
             flat.close();
+            if (lengths != null) {
+                lengths.close();
+            }
         }
     }
 

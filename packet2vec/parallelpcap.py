@@ -64,6 +64,12 @@ def ReadPcap(input_dir: str, ngrams: list[int], vocab_size: int, output_dir: str
     _java().ReadPcap(str(input_dir), _jints(ngrams), int(vocab_size), str(output_dir), bool(debug)).run()
 
 
+def translateDirectory(dict_path: str, input_dir: str, output_dir: str, debug: bool = False) -> None:
+    """Tokenizes the pcaps in input_dir with an existing dictionary (the test set): writes pcaps/, intVector/,
+    intVectorVector/ and lengths/ under output_dir."""
+    _java().ReadPcap.translateDirectory(str(dict_path), str(input_dir), str(output_dir), bool(debug))
+
+
 def _labels(labels: dict | None) -> tuple[str, str]:
     labels = labels or {}
     return str(labels.get("kind") or "none"), str(labels.get("path") or "")
@@ -90,6 +96,17 @@ class Packet2Vec:
 
     def attacks(self, info_path: str) -> list[str]:
         return [str(s) for s in self._j.attacks(str(info_path))]
+
+    def attackCodes(self, info_path: str, names: list[str]) -> np.ndarray:
+        """Per-packet index into `names` (extended in place; 0 = "Normal")."""
+        import jpype
+
+        jnames = jpype.java.util.ArrayList()
+        for n in names:
+            jnames.add(n)
+        codes = _np(self._j.attackCodes(str(info_path), jnames), np.int32)
+        names[:] = [str(n) for n in jnames]
+        return codes
 
 
 class TestPcap:

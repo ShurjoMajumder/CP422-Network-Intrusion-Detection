@@ -4,6 +4,8 @@
 
 Sources: Goodman, Zimmerman and Hudson, *Packet2Vec* (arXiv:2004.14477), and the `sandialabs/packet2vec` repository.
 
+**Update (2026-11-29): the embeddings and classifier phases now use Spark MLlib instead of TensorFlow and scikit-learn** (Word2Vec with hierarchical softmax instead of NCE; RandomForest, Gaussian NaiveBayes, LogisticRegression, MLP; bundle format 2 holds the Spark models). Tables in §1, §5 and §6 below that mention TensorFlow, h5 files or `num_steps` describe the first version. The Java tokenizer also reads Linux cooked captures (the UNSW pcaps' link type), with n-grams starting 24 bytes after the link-layer header.
+
 **Status (2026-11-29):** M1–M7 are implemented (`java/parallelpcap`, `packet2vec/`) and checked end to end on synthetic pcaps (`python -m packet2vec.synthetic`). Not done yet: M0's check of the real UNSW pcaps, M2's thread-scaling measurement on real data, and M8 (the full UNSW run). Two departures from the text below: the command line uses `argparse` rather than `docopt-ng`, and the bundle records training pcap names and sizes rather than SHA-256 hashes, since hashing ~100 GB would be slow.
 
 ## 1. What packet2vec does (and what we keep)
