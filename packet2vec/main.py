@@ -21,16 +21,57 @@ from packet2vec.common import timer
 MODES = ["run", "tokens", "embeddings", "features", "classifiers", "export", "stream"]
 
 
+PHASES = ["tokens", "embeddings", "features", "classifiers"]
+
+# Small local artefacts that later phases and the bundle need; also kept under spark_dir so a run can resume
+# with start_at on fresh compute (where the local working dir is gone).
+PERSISTED = {"tokens": ["dict/dictionary.bin"],
+             "embeddings": ["embeddings_model/embeddings.npy", "embeddings_model/embeddings_meta.json"]}
+
+
+def _persist(cfg: dict, phase: str) -> None:
+    import shutil
+
+    from packet2vec.common import remove_path
+
+    for rel in PERSISTED.get(phase, []):
+        src = Path(cfg["working"]) / rel
+        if src.exists():
+            dest = Path(cfgmod.spark_path(cfg, "artifacts", rel))
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            remove_path(dest)
+            shutil.copyfile(src, dest)
+
+
+def _restore(cfg: dict, before: str) -> None:
+    """Copies back the persisted outputs of the phases before `before` when they are missing locally."""
+    import shutil
+
+    for phase in PHASES[:PHASES.index(before)]:
+        for rel in PERSISTED.get(phase, []):
+            local = Path(cfg["working"]) / rel
+            saved = Path(cfgmod.spark_path(cfg, "artifacts", rel))
+            if not local.exists():
+                if not saved.exists():
+                    raise SystemExit(f"cannot start at {before}: {local} is missing and was not saved to {saved}. "
+                                     f"Run from an earlier phase first.")
+                local.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(saved, local)
+                print(f"[resume] restored {rel} from {saved}", flush=True)
+
+
 def tokens(cfg: dict) -> None:
     from packet2vec.pcaps import process
 
     process.main(cfg)
+    _persist(cfg, "tokens")
 
 
 def embeddings(cfg: dict) -> None:
     from packet2vec.embeddings import train as te
 
     te.create(cfg)
+    _persist(cfg, "embeddings")
 
 
 def features(cfg: dict) -> None:
@@ -39,30 +80,53 @@ def features(cfg: dict) -> None:
     pf.finalize_feature_vectors(cfg)
 
 
-def classifiers(cfg: dict) -> None:
+def classifiers(cfg: dict) -> list[str]:
+    """Trains and tests each configured classifier. A classifier that fails is reported and skipped, so the
+    others still get tested and saved; fails only if none succeeds. Returns the names that succeeded."""
+    import traceback
+
     from packet2vec.classifiers import test as ct
     from packet2vec.classifiers import train as tr
 
+    unknown = [n for n in cfg["classifiers"] if n not in tr.NAMES]
+    if unknown:
+        raise SystemExit(f"unknown classifier(s) {unknown} (use {', '.join(tr.NAMES)})")
+    done, failed = [], {}
     for name in cfg["classifiers"]:
-        if name not in tr.NAMES:
-            raise SystemExit(f"unknown classifier {name!r} (use {', '.join(tr.NAMES)})")
-        with timer(f"train {name}"):
-            model = tr.train(cfg, name)
-        with timer(f"test {name}"):
-            ct.test_classifier(cfg, model, name)
+        try:
+            with timer(f"train {name}"):
+                model = tr.train(cfg, name)
+            with timer(f"test {name}"):
+                ct.test_classifier(cfg, model, name)
+            done.append(name)
+        except Exception as e:
+            traceback.print_exc()
+            failed[name] = f"{type(e).__name__}: {e}"
+            print(f"[classifiers] {name} FAILED, continuing with the others: {failed[name][:300]}", flush=True)
+    if not done:
+        raise RuntimeError(f"every classifier failed: {failed}")
+    cfg["_trained_classifiers"] = done
+    if failed:
+        print(f"[classifiers] trained {done}; failed {list(failed)}", flush=True)
+    return done
 
 
-def train_all(cfg: dict) -> None:
-    for label, step in (("tokens", tokens), ("embeddings", embeddings), ("features", features),
-                        ("classifiers", classifiers)):
+def train_all(cfg: dict, start_at: str = "tokens") -> None:
+    if start_at not in PHASES:
+        raise SystemExit(f"start_at must be one of {', '.join(PHASES)}, not {start_at!r}")
+    if start_at != "tokens":
+        print(f"[resume] starting at {start_at}; reusing earlier phases' outputs under {cfg['spark_dir']}", flush=True)
+        _restore(cfg, start_at)
+    steps = {"tokens": tokens, "embeddings": embeddings, "features": features, "classifiers": classifiers}
+    for label in PHASES[PHASES.index(start_at):]:
         with timer(label):
-            step(cfg)
+            steps[label](cfg)
 
 
 def save_model(cfg: dict, dest) -> Path:
     from packet2vec.model_bundle import save_bundle
 
-    return save_bundle(dest, cfg["working"], cfg)
+    return save_bundle(dest, cfg["working"], cfg, cfg.get("_trained_classifiers"))
 
 
 def stream(cfg: dict, args) -> None:
@@ -114,6 +178,8 @@ def parse_args(argv=None):
     ap.add_argument("--sinks", help="comma list of console,jsonl,sqlite (default: stream.sinks)")
     ap.add_argument("--idle-exit", type=float, help="watch: stop after this many seconds without new files")
     ap.add_argument("--threads", type=int, help="override options.threads")
+    ap.add_argument("--start-at", choices=["tokens", "embeddings", "features", "classifiers"], default="tokens",
+                    help="run: skip the earlier phases and reuse their outputs")
     return ap.parse_args(argv)
 
 
@@ -126,7 +192,7 @@ def main(argv=None) -> None:
 
     with timer(args.mode):
         if args.mode == "run":
-            train_all(cfg)
+            train_all(cfg, args.start_at)
             if save_to:
                 save_model(cfg, save_to)
         elif args.mode == "tokens":
