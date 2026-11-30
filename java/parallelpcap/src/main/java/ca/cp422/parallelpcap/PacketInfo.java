@@ -3,11 +3,11 @@ package ca.cp422.parallelpcap;
 /**
  * Header fields needed for labelling (port of PacketInfo.hpp).
  *
- * <p>Ethernet, then IPv4 at offset 14, then TCP/UDP ports. Unlike the C++, the IPv4 header length (IHL) is honoured
- * when locating the ports. Non-IPv4 frames get {@code proto = 0}, IPs 0, and ports 0.
+ * <p>Link-layer header (14 bytes for Ethernet, 16 for Linux cooked capture, see {@link LinkType}), then IPv4, then
+ * TCP/UDP ports. Unlike the C++, the IPv4 header length (IHL) is honoured when locating the ports. Non-IPv4 frames get
+ * {@code proto = 0}, IPs 0, and ports 0.
  */
 public final class PacketInfo {
-    public static final int ETHERTYPE_IPV4 = 0x0800;
     public static final int PROTO_ICMP = 1;
     public static final int PROTO_TCP = 6;
     public static final int PROTO_UDP = 17;
@@ -43,12 +43,14 @@ public final class PacketInfo {
         int sport = 0;
         int dport = 0;
         int proto = 0;
-        if (d.length >= 34 && Bytes.u16BE(d, 12) == ETHERTYPE_IPV4 && (d[14] & 0xF0) == 0x40) {
-            proto = d[23] & 0xFF;
-            src = Bytes.intBE(d, 26);
-            dst = Bytes.intBE(d, 30);
-            int ihl = (d[14] & 0x0F) * 4;
-            int l4 = 14 + Math.max(ihl, 20);
+        LinkType lt = p.getLinkType();
+        int ip = lt.headerLength();
+        if (d.length >= ip + 20 && lt.etherType(d) == LinkType.ETHERTYPE_IPV4 && (d[ip] & 0xF0) == 0x40) {
+            proto = d[ip + 9] & 0xFF;
+            src = Bytes.intBE(d, ip + 12);
+            dst = Bytes.intBE(d, ip + 16);
+            int ihl = (d[ip] & 0x0F) * 4;
+            int l4 = ip + Math.max(ihl, 20);
             if ((proto == PROTO_TCP || proto == PROTO_UDP) && d.length >= l4 + 4) {
                 sport = Bytes.u16BE(d, l4);
                 dport = Bytes.u16BE(d, l4 + 2);

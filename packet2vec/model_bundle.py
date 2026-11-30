@@ -28,7 +28,9 @@ import numpy as np
 from packet2vec import parallelpcap as pp
 
 FORMAT_VERSION = 1
-NGRAM_OFFSET = 38  # NgramOperator.OFFSET in the Java library
+# NgramOperator.OFFSET in the Java library: n-grams start 38 bytes into an Ethernet frame, i.e. 24 bytes after the
+# link-layer header for any supported link type (40 for Linux cooked captures such as UNSW-NB15's).
+NGRAM_OFFSET = 38
 
 
 class BundleError(Exception):

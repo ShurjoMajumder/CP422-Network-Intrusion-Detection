@@ -3,15 +3,20 @@ package ca.cp422.parallelpcap;
 /**
  * Byte n-grams of a packet (port of NgramOperator in Pcap.hpp).
  *
- * <p>As in the original, n-grams start at byte {@value #OFFSET} of the Ethernet frame, which skips the Ethernet
- * header, a 20-byte IPv4 header and the two ports, and slide one byte at a time to the end of the captured data.
+ * <p>As in the original, n-grams skip the link-layer header, a 20-byte IPv4 header and the two ports, then slide one
+ * byte at a time to the end of the captured data. For Ethernet that is byte {@value #OFFSET} of the frame, exactly as
+ * in the original; for other link types the start moves with the link-layer header ({@link #start}), e.g. byte 40
+ * for Linux cooked captures.
  * When several sizes are requested, the n-grams of each size are concatenated in order.
  *
  * <p>Each n-gram is encoded as a {@code long}: {@code (n << 32) | bytes}, big-endian. Unlike the C++ (which built a
  * C string and so cut n-grams at the first {@code 0x00}), zero bytes are kept.
  */
 public final class NgramOperator {
+    /** Start offset for Ethernet frames (the paper's value). */
     public static final int OFFSET = 38;
+    /** Bytes skipped after the link-layer header: 20-byte IPv4 header + source and destination ports. */
+    public static final int AFTER_LINK_HEADER = OFFSET - 14;
     public static final int MAX_N = 4;
 
     private NgramOperator() {
@@ -28,21 +33,27 @@ public final class NgramOperator {
         }
     }
 
-    public static int count(int len, int[] ns) {
+    /** First byte n-grammed for a packet of this link type. */
+    public static int start(LinkType linkType) {
+        return linkType.headerLength() + AFTER_LINK_HEADER;
+    }
+
+    public static int count(int len, int start, int[] ns) {
         int total = 0;
         for (int n : ns) {
-            total += Math.max(0, len - OFFSET - n + 1);
+            total += Math.max(0, len - start - n + 1);
         }
         return total;
     }
 
     public static long[] apply(Packet p, int[] ns) {
         byte[] d = p.getData();
-        long[] out = new long[count(d.length, ns)];
+        int start = start(p.getLinkType());
+        long[] out = new long[count(d.length, start, ns)];
         int k = 0;
         for (int n : ns) {
             long tag = (long) n << 32;
-            for (int i = OFFSET; i + n <= d.length; i++) {
+            for (int i = start; i + n <= d.length; i++) {
                 long v = 0;
                 for (int j = 0; j < n; j++) {
                     v = v << 8 | (d[i + j] & 0xFF);

@@ -1,6 +1,6 @@
 """Small synthetic UNSW-NB15-style pcaps + ground truth, for smoke-testing the packet2vec pipeline only.
 
-Usage: python -m packet2vec.synthetic OUT_DIR [--train 4] [--test 2] [--flows 120] [--seed 0]
+Usage: python -m packet2vec.synthetic OUT_DIR [--train 4] [--test 2] [--flows 120] [--seed 0] [--link ethernet|sll]
 
 Writes OUT_DIR/pcaps_train/*.pcap, OUT_DIR/pcaps_test/*.pcap and OUT_DIR/labels/UNSW-NB15_1.csv (raw 49-column
 flow records, label 1 for attack flows). Benign hosts use 59.166.0.x, attackers 175.45.176.x, servers 149.171.126.x,
@@ -12,14 +12,18 @@ import argparse
 import random
 from pathlib import Path
 
-from scapy.all import DNS, DNSQR, IP, TCP, UDP, Ether, Raw, wrpcap
+from scapy.all import DNS, DNSQR, IP, TCP, UDP, CookedLinux, Ether, Raw, wrpcap
 
 T0 = 1421927414  # 2015-01-22, the first UNSW-NB15 capture day
 WORDS = ["index", "news", "images", "login", "api", "search", "about", "static", "cart", "profile", "help"]
 
 
+LINK_TYPES = {"ethernet": 1, "sll": 113}  # the real UNSW-NB15 pcaps are Linux cooked captures (sll)
+
+
 class Gen:
-    def __init__(self, rng: random.Random, t: float):
+    def __init__(self, rng: random.Random, t: float, link: str = "ethernet"):
+        self.link = link
         self.rng = rng
         self.t = t
         self.packets = []
@@ -30,7 +34,8 @@ class Gen:
         return self.t
 
     def _pkt(self, src, dst, l4, payload=b""):
-        p = Ether() / IP(src=src, dst=dst) / l4
+        l2 = CookedLinux(pkttype=0, lladdrtype=1, lladdrlen=6, proto=0x0800) if self.link == "sll" else Ether()
+        p = l2 / IP(src=src, dst=dst) / l4
         if payload:
             p = p / Raw(payload)
         p.time = self._tick()
@@ -125,8 +130,8 @@ class Gen:
         self.flows.append((src, sport, dst, 53, "udp", int(start), int(self.t) + 1, "DoS"))
 
 
-def make_file(rng: random.Random, t0: float, n_flows: int, attack_rate: float = 0.12):
-    g = Gen(rng, t0)
+def make_file(rng: random.Random, t0: float, n_flows: int, attack_rate: float = 0.12, link: str = "ethernet"):
+    g = Gen(rng, t0, link)
     benign = [g.http, g.http, g.http, g.smtp, g.ssh, g.dns, g.dns]
     attacks = [g.exploit, g.web_attack, g.fuzz, g.scan, g.flood]
     for _ in range(n_flows):
@@ -156,6 +161,7 @@ def main(argv=None) -> None:
     ap.add_argument("--test", type=int, default=2)
     ap.add_argument("--flows", type=int, default=120, help="flows per pcap file")
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--link", choices=sorted(LINK_TYPES), default="ethernet", help="link-layer type of the pcaps")
     a = ap.parse_args(argv)
     rng = random.Random(a.seed)
     out = Path(a.out)
@@ -165,8 +171,8 @@ def main(argv=None) -> None:
         d = out / split
         d.mkdir(parents=True, exist_ok=True)
         for i in range(1, n + 1):
-            g = make_file(rng, t, a.flows)
-            wrpcap(str(d / f"{i}.pcap"), g.packets)
+            g = make_file(rng, t, a.flows, link=a.link)
+            wrpcap(str(d / f"{i}.pcap"), g.packets, linktype=LINK_TYPES[a.link])
             rows.extend(flow_row(*f) for f in g.flows)
             n_att = sum(1 for f in g.flows if f[7])
             print(f"{d / f'{i}.pcap'}: {len(g.packets)} packets, {len(g.flows)} flows ({n_att} attack)")

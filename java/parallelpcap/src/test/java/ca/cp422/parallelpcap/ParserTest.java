@@ -60,6 +60,41 @@ class ParserTest {
     }
 
     @Test
+    void linuxCookedAndRawIpMatchEthernet() throws IOException {
+        byte[] eth = Fixtures.frame(6, "175.45.176.1", 5555, "149.171.126.2", 445, HELLO, 0);
+        Packet e = new Packet(new PacketHeader(7, 0, 0, eth.length), eth);
+        PacketInfo ei = PacketInfo.of(e);
+        long[] eg = NgramOperator.apply(e, new int[] {2, 3});
+        Object[][] cases = {{113, Fixtures.sll(eth), 40}, {101, Fixtures.rawIp(eth), 24}, {228, Fixtures.rawIp(eth), 24}};
+        for (Object[] c : cases) {
+            int code = (int) c[0];
+            byte[] frame = (byte[]) c[1];
+            try (PcapReader r = reader(Fixtures.pcap(List.of(new Fixtures.Frame(7, 0, frame)), true, false, code))) {
+                assertEquals(code, r.getLinkType().code());
+                Packet p = r.next();
+                assertEquals(c[2], NgramOperator.start(p.getLinkType()));
+                PacketInfo pi = PacketInfo.of(p);
+                assertEquals(ei.srcIp, pi.srcIp, "link type " + code);
+                assertEquals(ei.dstIp, pi.dstIp);
+                assertEquals(5555, pi.srcPort);
+                assertEquals(445, pi.dstPort);
+                assertEquals(6, pi.proto);
+                // same bytes after the ports -> same n-grams, whatever the link layer
+                assertArrayEquals(eg, NgramOperator.apply(p, new int[] {2, 3}), "link type " + code);
+            }
+        }
+        assertEquals(38, NgramOperator.start(LinkType.ETHERNET));
+    }
+
+    @Test
+    void unsupportedLinkTypeIsRejected() {
+        byte[] eth = Fixtures.frame(6, "1.2.3.4", 1, "5.6.7.8", 2, HELLO, 0);
+        IOException e = assertThrows(IOException.class,
+                () -> reader(Fixtures.pcap(List.of(new Fixtures.Frame(1, 0, eth)), true, false, 105)));
+        assertTrue(e.getMessage().contains("unsupported link type 105"), e.getMessage());
+    }
+
+    @Test
     void emptyCaptureHasNoPackets() throws IOException {
         try (PcapReader r = reader(Fixtures.pcap(List.of()))) {
             assertNull(r.next());
