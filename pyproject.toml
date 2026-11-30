@@ -27,7 +27,6 @@ dependencies = [
     "scikit-learn>=1.5",
     "joblib>=1.4",
     "pyyaml>=6.0",
-    "pyarrow>=15",
 ]
 
 [dependency-groups]
