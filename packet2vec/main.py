@@ -213,6 +213,7 @@ def main(argv=None) -> None:
             if save_to:
                 save_model(cfg, save_to)
         elif args.mode == "export":
+            _restore(cfg, "classifiers")
             save_model(cfg, args.model or save_to or cfg["model"]["path"])
         elif args.mode == "stream":
             if not (args.stdin or args.watch or args.replay):

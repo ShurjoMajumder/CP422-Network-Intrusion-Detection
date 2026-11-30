@@ -13,7 +13,7 @@ SQLITE_DDL = [
         window_start TEXT, window_end TEXT, srcip TEXT, sport INTEGER, dstip TEXT, dport INTEGER, proto TEXT,
         n_packets INTEGER, max_score REAL, mean_score REAL, first_seen TEXT, last_seen TEXT, model_name TEXT,
         n_labelled_malicious INTEGER,
-        PRIMARY KEY (window_start, srcip, sport, dstip, dport, proto))""",
+        PRIMARY KEY (window_start, srcip, sport, dstip, dport, proto, model_name))""",
     "CREATE INDEX IF NOT EXISTS ix_palert_src ON packet_alerts(srcip)",
     "CREATE INDEX IF NOT EXISTS ix_palert_score ON packet_alerts(max_score DESC)",
 ]
@@ -49,10 +49,26 @@ class SqliteSink:
     def __init__(self, path):
         Path(path).parent.mkdir(parents=True, exist_ok=True)
         self.con = sqlite3.connect(path)
+        self._upgrade_key()
         for stmt in SQLITE_DDL:
             self.con.execute(stmt)
         self.sql = (f"INSERT OR REPLACE INTO packet_alerts ({','.join(ALERT_FIELDS)}) "
                     f"VALUES ({','.join('?' * len(ALERT_FIELDS))})")
+
+    def _upgrade_key(self) -> None:
+        """Older tables keyed alerts without model_name, so several classifiers flagging the same flow overwrote
+        each other. Rebuild such a table with the new key, keeping its rows."""
+        cols = self.con.execute("PRAGMA table_info(packet_alerts)").fetchall()
+        if not cols or any(c[1] == "model_name" and c[5] > 0 for c in cols):
+            return
+        self.con.execute("ALTER TABLE packet_alerts RENAME TO packet_alerts_old")
+        self.con.execute("DROP INDEX IF EXISTS ix_palert_src")
+        self.con.execute("DROP INDEX IF EXISTS ix_palert_score")
+        self.con.execute(SQLITE_DDL[0])
+        self.con.execute(f"INSERT OR REPLACE INTO packet_alerts ({','.join(ALERT_FIELDS)}) "
+                         f"SELECT {','.join(ALERT_FIELDS)} FROM packet_alerts_old")
+        self.con.execute("DROP TABLE packet_alerts_old")
+        self.con.commit()
 
     def write(self, alerts: list[dict]) -> None:
         if alerts:

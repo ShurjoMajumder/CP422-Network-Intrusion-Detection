@@ -113,6 +113,23 @@ def _versions() -> dict:
     return v
 
 
+def _training_pcaps(train_dir: Path) -> list[dict]:
+    """Names (and sizes, where readable) of the training pcaps, for the manifest. These are usually symlinks to a
+    volume, and following one can fail on Databricks ([Errno 126]), so a failure only drops the size."""
+    out = []
+    try:
+        entries = sorted(train_dir.iterdir())
+    except OSError:
+        return out
+    for p in entries:
+        try:
+            size = p.stat().st_size
+        except OSError:
+            size = None
+        out.append({"name": p.name, "bytes": size})
+    return out
+
+
 def bundle_exists(path) -> bool:
     from packet2vec.spark_io import blob_exists
 
@@ -176,10 +193,7 @@ def save_bundle(dest, working, cfg: dict, classifiers: list[str] | None = None, 
 
     emb_meta_file = working / "embeddings_model" / "embeddings_meta.json"
     emb_meta = json.loads(emb_meta_file.read_text()) if emb_meta_file.exists() else {}
-    train_dir = Path(cfg["train_data"])
-    train_files = []
-    if train_dir.is_dir():
-        train_files = [{"name": p.name, "bytes": p.stat().st_size} for p in sorted(train_dir.iterdir()) if p.is_file()]
+    train_files = _training_pcaps(Path(cfg["train_data"]))
     default = cfg["model"].get("classifier") if cfg["model"].get("classifier") in names else names[0]
     write_json(_sub(dest, "manifest"), {
         "format_version": FORMAT_VERSION,

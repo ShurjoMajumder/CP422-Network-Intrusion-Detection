@@ -379,6 +379,9 @@ def main() -> None:
             save_model(cfg, cfg["model"]["save_to"])
             publish(s["local"], s["out"], s["model_name"])
         elif s["mode"] == "export":
+            from packet2vec.main import _restore
+
+            _restore(cfg, "classifiers")  # dictionary + embeddings, if this compute no longer has them locally
             save_model(cfg, cfg["model"]["save_to"])
             publish(s["local"], s["out"], s["model_name"])
         else:
