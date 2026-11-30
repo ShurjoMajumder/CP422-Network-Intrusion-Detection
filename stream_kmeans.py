@@ -374,8 +374,15 @@ def main(
         q.awaitTermination(duration)
         q.stop()
 
-    batches_done = [p for p in q.recentProgress if p.get("numInputRows", 0) > 0] if q.recentProgress else []
-    rows_in = sum(p["numInputRows"] for p in batches_done)
+    # On serverless the last progress record can have numInputRows = None, so treat missing/None as 0.
+    def _rows(p) -> int:
+        try:
+            return int(p.get("numInputRows") or 0)
+        except Exception:  # progress format differs between Spark versions; never fail the run over a log line
+            return 0
+
+    batches_done = [p for p in (q.recentProgress or []) if _rows(p) > 0]
+    rows_in = sum(_rows(p) for p in batches_done)
     print(f"[stream] {len(batches_done)} micro-batch(es), {rows_in} flows classified", flush=True)
     summarize(spark, table, run_id)
 
