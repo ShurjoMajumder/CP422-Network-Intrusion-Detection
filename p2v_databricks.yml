@@ -9,6 +9,7 @@ volume: /Volumes/workspace/default/cp422-unsw-nb15
 # jar:        /Volumes/workspace/default/cp422-unsw-nb15/p2v/parallelpcap.jar
 # out:        /Volumes/workspace/default/cp422-unsw-nb15/p2v      # models/, reports/, alerts/ go here
 local: /tmp/p2v_work          # local working disk (wiped when the compute stops)
+stage_pcaps: link             # link: use the pcaps on the Volume via symlinks (no local disk) | copy
 jvm_heap: 4g
 
 train_files: 2                # even-numbered pcaps train, odd-numbered test (as in the paper)

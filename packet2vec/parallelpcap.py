@@ -64,6 +64,51 @@ def ReadPcap(input_dir: str, ngrams: list[int], vocab_size: int, output_dir: str
     _java().ReadPcap(str(input_dir), _jints(ngrams), int(vocab_size), str(output_dir), bool(debug)).run()
 
 
+def buildDictionary(input_dir: str, ngrams: list[int], vocab_size: int, dict_path: str, debug: bool = False) -> None:
+    """Pass 1 only: counts n-grams over the pcaps in input_dir and saves the dictionary (no other files)."""
+    _java().ReadPcap.buildDictionary(str(input_dir), _jints(ngrams), int(vocab_size), str(dict_path), bool(debug))
+
+
+class TokenChunk:
+    """Up to N tokenized packets from PacketTokenizer, as numpy arrays."""
+
+    def __init__(self, jc):
+        self.size = int(jc.getSize())
+        self.first_index = int(jc.getFirstIndex())
+        self.lengths = _np(jc.getLengths(), np.int32)
+        self.ids = _np(jc.getIds(), np.int32)
+        self.ts_sec = _np(jc.getTsSec(), np.int64)
+        self.ts_usec = _np(jc.getTsUsec(), np.int64)
+        self.src_ip = _np(jc.getSrcIp(), np.int64) & 0xFFFFFFFF
+        self.dst_ip = _np(jc.getDstIp(), np.int64) & 0xFFFFFFFF
+        self.src_port = _np(jc.getSrcPort(), np.int32)
+        self.dst_port = _np(jc.getDstPort(), np.int32)
+        self.proto = _np(jc.getProto(), np.int32)
+        self.frame_len = _np(jc.getFrameLen(), np.int32)
+        self.labels = _np(jc.getLabels(), np.int32)
+        self.attack_codes = _np(jc.getAttackCodes(), np.int32)
+
+
+class PacketTokenizer:
+    """Tokenizes pcaps with a saved dictionary, in memory: open(pcap), then next_chunk(n) until chunk.size == 0."""
+
+    def __init__(self, dict_path: str, labels: dict | None):
+        kind, path = _labels(labels)
+        self._j = _java().PacketTokenizer(str(dict_path), kind, path)
+
+    def open(self, pcap_path: str) -> None:
+        self._j.open(str(pcap_path))
+
+    def next_chunk(self, max_packets: int) -> TokenChunk:
+        return TokenChunk(self._j.nextChunk(int(max_packets)))
+
+    def category_names(self) -> list[str]:
+        return [str(s) for s in self._j.categoryNames()]
+
+    def close(self) -> None:
+        self._j.close()
+
+
 def translateDirectory(dict_path: str, input_dir: str, output_dir: str, debug: bool = False) -> None:
     """Tokenizes the pcaps in input_dir with an existing dictionary (the test set): writes pcaps/, intVector/,
     intVectorVector/ and lengths/ under output_dir."""

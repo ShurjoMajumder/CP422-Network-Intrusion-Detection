@@ -72,22 +72,54 @@ public final class ReadPcap {
     }
 
     private void countFile(Path f) throws IOException {
+        countFile(f, true);
+    }
+
+    private void countFile(Path f, boolean withInfo) throws IOException {
         long t = System.nanoTime();
         long packets = 0;
         try (PcapReader r = PcapReader.open(f);
-             TokenFiles.InfoWriter info = new TokenFiles.InfoWriter(
-                     outputDir.resolve("pcaps").resolve(stem(f) + ".bin"))) {
+             TokenFiles.InfoWriter info = withInfo
+                     ? new TokenFiles.InfoWriter(outputDir.resolve("pcaps").resolve(stem(f) + ".bin")) : null) {
             List<Packet> chunk;
             while (!(chunk = r.nextChunk(CHUNK)).isEmpty()) {
                 long[][] grams = ngramAll(chunk, ngrams);
                 dictionary.processTokens(grams);
-                for (Packet p : chunk) {
-                    info.write(PacketInfo.of(p));
+                if (info != null) {
+                    for (Packet p : chunk) {
+                        info.write(PacketInfo.of(p));
+                    }
                 }
                 packets += chunk.size();
             }
         }
         log("counted %s: %d packets, %.1fs", f.getFileName(), packets, (System.nanoTime() - t) / 1e9);
+    }
+
+    /**
+     * Pass 1 only (Algorithm 1): counts the n-grams of every pcap in {@code inputDir}, keeps the top
+     * {@code vocabSize}, and saves the dictionary to {@code dictPath}. Writes no other files; use
+     * {@link PacketTokenizer} to tokenize pcaps with the result.
+     */
+    public static CountDictionary buildDictionary(String inputDir, int[] ngrams, int vocabSize, String dictPath,
+                                                  boolean debug) throws IOException {
+        Path dict = Paths.get(dictPath);
+        Path parent = dict.toAbsolutePath().getParent();
+        ReadPcap rp = new ReadPcap(inputDir, ngrams, vocabSize, parent.toString(), debug);
+        List<Path> files = listPcaps(rp.inputDir);
+        if (files.isEmpty()) {
+            throw new IOException("no pcap files found in " + inputDir);
+        }
+        rp.dictionary = new CountDictionary(ngrams, vocabSize);
+        long t0 = System.nanoTime();
+        for (Path f : files) {
+            rp.countFile(f, false);
+        }
+        rp.dictionary.finalizeVocab();
+        rp.dictionary.save(dict);
+        rp.log("dictionary: %d files, %d distinct n-grams, %d ids, %.1fs", files.size(), rp.dictionary.numKeys(),
+                rp.dictionary.numIds(), (System.nanoTime() - t0) / 1e9);
+        return rp.dictionary;
     }
 
     private void translateFile(Path f) throws IOException {
