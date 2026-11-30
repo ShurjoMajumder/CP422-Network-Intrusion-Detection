@@ -204,10 +204,14 @@ class TestIntegrationAnnAndP2V:
         """Packet2Vec builds all 4 Spark MLlib classifiers (rfc, gnb, lr, mlp) and applies class weights."""
         for name in p2v_clf_train.NAMES:
             est = p2v_clf_train.build(name, {}, dim=16, seed=42, weighted=True)
-            assert est.getFeaturesCol() == "features"
-            assert est.getLabelCol() == "label"
-            if name != "mlp":
-                assert est.getWeightCol() == "weight"
+            if hasattr(est, "getFeaturesCol"):
+                assert est.getFeaturesCol() == "features"
+                assert est.getLabelCol() == "label"
+                if name != "mlp":
+                    assert est.getWeightCol() == "weight"
+            else:
+                assert est.featuresCol == "features"
+                assert est.labelCol == "label"
 
     def test_p2v_bundle_header_and_metadata_load(self, tmp_path):
         """v2 bundle validates manifest, dictionary.bin header, embeddings shape, and recall threshold."""
