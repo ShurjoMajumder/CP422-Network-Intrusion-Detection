@@ -1,7 +1,7 @@
 """Classifier phase (paper Algorithm 5) with Spark MLlib, trained on all training packets in one pass.
 
   rfc  RandomForestClassifier           (the original grew 10 trees per file with warm_start)
-  gnb  NaiveBayes(modelType="gaussian") (the original used GaussianNB partial_fit)
+  gnb  Gaussian naive Bayes (classifiers/gnb.py; MLlib's gaussian NaiveBayes fails on Unity Catalog serverless)
   lr   LogisticRegression
   mlp  MultilayerPerceptronClassifier   (hidden_layers sets the hidden sizes; input and output are added)
 
@@ -26,7 +26,9 @@ def build(name: str, params: dict, dim: int, seed: int, weighted: bool):
     if name == "rfc":
         est = c.RandomForestClassifier(seed=seed, **common, **params)
     elif name == "gnb":
-        est = c.NaiveBayes(modelType="gaussian", **common, **params)
+        from packet2vec.classifiers.gnb import GaussianNB
+
+        return GaussianNB(**common, **params)  # no class weights; the class priors come from the data
     elif name == "lr":
         est = c.LogisticRegression(**common, **params)
     elif name == "mlp":
@@ -65,8 +67,14 @@ def train(cfg: dict, name: str):
     dim = int(cfg["hyper"]["embedding_size"])
     est = build(name, cfg.get("classifier_params", {}).get(name, {}), dim, int(cfg["hyper"]["seed"]),
                 "weight" in df.columns)
-    model = est.fit(df)
-    model.write().overwrite().save(model_path(cfg, name))
+    from packet2vec.classifiers.gnb import GaussianNB
+
+    if isinstance(est, GaussianNB):
+        model = est.fit(df, dim)
+        model.save(model_path(cfg, name))
+    else:
+        model = est.fit(df)
+        model.write().overwrite().save(model_path(cfg, name))
     print(f"[classifiers] trained {name} ({type(model).__name__})", flush=True)
     return model
 
@@ -80,6 +88,10 @@ MODEL_CLASSES = {
 
 
 def load_model(path: str, class_name: str):
+    from packet2vec.classifiers import gnb
+
+    if class_name == gnb.MODEL_TYPE or class_name == "GaussianNBModel":
+        return gnb.GaussianNBModel.load(path)
     from pyspark.ml import classification as c
 
     if class_name not in MODEL_CLASSES:

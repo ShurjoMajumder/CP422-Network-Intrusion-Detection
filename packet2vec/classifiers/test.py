@@ -40,6 +40,8 @@ class SparkScorer:
 
         if len(x) == 0:
             return np.zeros(0)
+        if hasattr(self.model, "predict_proba_numpy"):  # models that can score locally skip the Spark round trip
+            return self.model.predict_proba_numpy(x)
         pdf = pd.DataFrame({"i": np.arange(len(x)), "f": list(np.asarray(x, dtype=np.float64))})
         df = self.spark.createDataFrame(pdf).select("i", array_to_vector("f").alias("features"))
         out = with_score(self.model.transform(df)).select("i", "score").toPandas().sort_values("i")
@@ -95,7 +97,8 @@ def test_classifier(cfg: dict, model, name: str) -> dict:
             recall_by_cat[cat][1] += int(ys >= threshold)
     result = {
         "classifier": name,
-        "model_type": type(model).__name__,
+        "model_type": getattr(model, "MODEL_TYPE", None) or (
+            "P2VGaussianNBModel" if type(model).__name__ == "GaussianNBModel" else type(model).__name__),
         "overall_at_0.5": _metrics(y_true, y_score, 0.5),
         "best_f1_threshold": threshold,
         "best_f1": best_f1,

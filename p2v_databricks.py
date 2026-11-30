@@ -42,6 +42,7 @@ DATASET = "raw/unsw/UNSW-NB15 dataset"
 # Defaults for every setting; p2v_databricks.yml only needs the ones you change.
 DEFAULTS: dict = {
     "mode": "run",                      # run | stream | export
+    "start_at": "tokens",               # run: tokens | embeddings | features | classifiers (reuse earlier outputs)
     "volume": "/Volumes/workspace/default/cp422-unsw-nb15",
     "pcap_dir": None,                   # default <volume>/raw/unsw/UNSW-NB15 dataset/pcap files
     "labels_dir": None,                 # default <volume>/raw/unsw/UNSW-NB15 dataset/CSV Files
@@ -172,6 +173,8 @@ def load_settings() -> dict:
     s = _merge(DEFAULTS, user)
     if s["mode"] not in ("run", "stream", "export"):
         sys.exit(f"mode must be run, stream or export, not {s['mode']!r}")
+    if s["start_at"] not in ("tokens", "embeddings", "features", "classifiers"):
+        sys.exit(f"start_at must be tokens, embeddings, features or classifiers, not {s['start_at']!r}")
     vol = Path(s["volume"])
     s["pcap_dir"] = Path(s["pcap_dir"] or vol / DATASET / "pcap files")
     s["labels_dir"] = Path(s["labels_dir"] or vol / DATASET / "CSV Files")
@@ -350,7 +353,7 @@ def main() -> None:
     setup_java(s["jar"], s["local"], s["jvm_heap"])
 
     ss = s["stream"]
-    if s["mode"] == "run":
+    if s["mode"] == "run" and s["start_at"] == "tokens":
         stage_pcaps(s["pcap_dir"], s["local"], s["train_files"], s["test_files"], s["stage_pcaps"])
         stage_labels(s["labels_dir"], s["local"])
     elif s["mode"] == "stream":
@@ -365,7 +368,7 @@ def main() -> None:
 
     with timer(s["mode"]):
         if s["mode"] == "run":
-            train_all(cfg)
+            train_all(cfg, s["start_at"])
             save_model(cfg, cfg["model"]["save_to"])
             publish(s["local"], s["out"], s["model_name"])
         elif s["mode"] == "export":
