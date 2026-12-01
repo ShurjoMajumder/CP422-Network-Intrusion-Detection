@@ -40,7 +40,7 @@ model:
 
 stream:
   source: replay              # replay: the held-out test pcaps (or replay_dir) | watch: new files in watch_dir
-  # replay_dir: /Volumes/.../some/pcaps
+  replay_dir: /Volumes/workspace/default/cp422-unsw-nb15/replay/
   # watch_dir: /Volumes/workspace/default/cp422-unsw-nb15/p2v/incoming
   # idle_exit: 600            # watch: stop after this many seconds without new files
   evaluate: true              # report precision/recall against the UNSW-NB15 labels
